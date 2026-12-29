@@ -1,0 +1,6 @@
+{
+  "name": "TPMS BLE სკანერი",
+  "description": "TPMS BLE საბურავების სენსორების სკანერი, სიგნალის RSSI ანალიზატორი და Android Studio (Kotlin + Jetpack Compose) პროექტის ექსპორტერი.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
