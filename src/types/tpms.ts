@@ -65,4 +65,4 @@ export interface RssiSample {
 
 export type ScanSourceMode = 'simulation' | 'web-bluetooth';
 export type PressureUnit = 'PSI' | 'BAR';
-export type ActiveTab = 'scanner' | 'packets' | 'android';
+export type ActiveTab = 'scanner' | 'packets' | 'settings' | 'android';

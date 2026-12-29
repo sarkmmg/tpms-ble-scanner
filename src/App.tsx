@@ -34,6 +34,22 @@ import { VehicleSchematic } from './components/VehicleSchematic';
 import { RssiTraceChart } from './components/RssiTraceChart';
 import { PacketInspectorView } from './components/PacketInspectorView';
 import { AndroidProjectView } from './components/AndroidProjectView';
+import { OtaUpdaterView } from './components/OtaUpdaterView';
+import { UpdateModal, type UpdateModalMode } from './components/UpdateModal';
+import { PermissionsManager } from './components/PermissionsManager';
+import {
+  checkForOtaUpdate,
+  downloadAndApplyOtaUpdate,
+  getCurrentAppVersion,
+  notifyOtaAppReady,
+  type OtaApplyProgress,
+  type OtaUpdateCheckResult,
+} from './services/updater';
+import {
+  checkPermissions,
+  hasSeenFirstLaunchPermissions,
+  markFirstLaunchPermissionsSeen,
+} from './services/permissions';
 
 type NavigatorWithBluetooth = Navigator & {
   bluetooth?: {
@@ -65,6 +81,44 @@ export default function App() {
   const [rssiSamples, setRssiSamples] = useState<RssiSample[]>([]);
   const [packets, setPackets] = useState<BlePacketLog[]>([]);
   const [copiedMac, setCopiedMac] = useState(false);
+
+  // პარამეტრების ქვე-განყოფილება („ნებართვები“ / „OTA განახლება“)
+  const [settingsSubTab, setSettingsSubTab] = useState<'permissions' | 'ota'>('permissions');
+
+  // პირველი გაშვების ნებართვების ფანჯრის მდგომარეობა
+  const [showFirstLaunchPermissions, setShowFirstLaunchPermissions] = useState(false);
+
+  // OTA განახლებისა და UpdateModal-ის მდგომარეობა
+  const [currentAppVersion, setCurrentAppVersion] = useState(() => getCurrentAppVersion());
+  const [lastOtaCheck, setLastOtaCheck] = useState<OtaUpdateCheckResult | null>(null);
+  const [isCheckingOta, setIsCheckingOta] = useState(false);
+  const [otaCheckError, setOtaCheckError] = useState<string | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
+  const [updateModalMode, setUpdateModalMode] = useState<UpdateModalMode>('available');
+  const [isApplyingOta, setIsApplyingOta] = useState(false);
+  const [otaProgress, setOtaProgress] = useState<OtaApplyProgress | null>(null);
+  const [otaApplyError, setOtaApplyError] = useState<string | null>(null);
+
+  // აპლიკაციის გაშვებისთანავე ვატყობინებთ Capgo-ს, რომ ბანდლი მზად არის
+  // და პირველი გაშვებისას ვამოწმებთ ნებართვების რეალურ სტატუსს
+  useEffect(() => {
+    void notifyOtaAppReady().then(() => {
+      setCurrentAppVersion(getCurrentAppVersion());
+    });
+
+    if (!hasSeenFirstLaunchPermissions()) {
+      void checkPermissions().then((snapshot) => {
+        const needsAnyPermission = snapshot.items.some(
+          (item) => item.status !== 'granted'
+        );
+        if (needsAnyPermission) {
+          setShowFirstLaunchPermissions(true);
+        } else {
+          markFirstLaunchPermissionsSeen();
+        }
+      });
+    }
+  }, []);
 
   const sampleSeqRef = useRef(0);
   const probeDistanceRef = useRef(probeDistanceCm);
@@ -338,6 +392,81 @@ export default function App() {
     }
   };
 
+  // GitHub Releases-ზე OTA განახლების შემოწმება
+  const handleCheckOta = async (owner: string, repo: string) => {
+    setIsCheckingOta(true);
+    setOtaCheckError(null);
+    setOtaApplyError(null);
+    setOtaProgress(null);
+
+    try {
+      const result = await checkForOtaUpdate({
+        repoConfig: { owner, repo },
+      });
+      setLastOtaCheck(result);
+      setCurrentAppVersion(result.currentVersion);
+      if (result.hasUpdate) {
+        setUpdateModalMode('available');
+        setIsUpdateModalOpen(true);
+      }
+    } catch (err) {
+      setOtaCheckError(
+        err instanceof Error
+          ? err.message
+          : 'განახლების შემოწმება ვერ მოხერხდა.'
+      );
+    } finally {
+      setIsCheckingOta(false);
+    }
+  };
+
+  // dist.zip-ის ჩამოტვირთვა და გაშვება (შეცდომისას აპი არ ჩამოიშლება)
+  const handleApplyOtaUpdate = async () => {
+    const targetUpdate: Pick<
+      OtaUpdateCheckResult,
+      'distZipUrl' | 'latestVersion'
+    > = {
+      distZipUrl: lastOtaCheck?.distZipUrl ?? null,
+      latestVersion: lastOtaCheck?.latestVersion ?? '1.1.0',
+    };
+
+    setIsApplyingOta(true);
+    setOtaApplyError(null);
+    setOtaProgress({
+      stage: 'downloading',
+      percent: 0,
+      message: 'მზადდება dist.zip ჩამოსატვირთად...',
+    });
+
+    try {
+      const res = await downloadAndApplyOtaUpdate(targetUpdate, (progress) => {
+        setOtaProgress(progress);
+      });
+      setCurrentAppVersion(res.appliedVersion);
+      setUpdateModalMode('whats-new');
+    } catch (err) {
+      setOtaApplyError(
+        err instanceof Error
+          ? err.message
+          : 'განახლების ჩამოტვირთვისას დაფიქსირდა შეცდომა.'
+      );
+    } finally {
+      setIsApplyingOta(false);
+    }
+  };
+
+  const handleOpenUpdateModalPreview = (mode: UpdateModalMode) => {
+    setOtaApplyError(null);
+    setOtaProgress(null);
+    setUpdateModalMode(mode);
+    setIsUpdateModalOpen(true);
+  };
+
+  const handleCloseFirstLaunchPermissions = () => {
+    markFirstLaunchPermissionsSeen();
+    setShowFirstLaunchPermissions(false);
+  };
+
   const selectedData = selectedTire ? tires[selectedTire] : undefined;
 
   return (
@@ -363,6 +492,7 @@ export default function App() {
               [
                 ['scanner', 'სკანერი'],
                 ['packets', 'სიგნალების ლოგი'],
+                ['settings', 'პარამეტრები'],
                 ['android', 'Android კოდი'],
               ] as const
             ).map(([tabKey, label]) => {
@@ -651,8 +781,91 @@ export default function App() {
           />
         )}
 
+        {activeTab === 'settings' && (
+          <div className="space-y-5">
+            {/* პარამეტრების ქვე-მენიუ: ნებართვები / OTA განახლება */}
+            <div
+              role="tablist"
+              aria-label="პარამეტრების განყოფილებები"
+              className="inline-flex items-center gap-1 rounded-lg border border-[#21262D] bg-[#161B22] p-1"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'permissions'}
+                onClick={() => setSettingsSubTab('permissions')}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'permissions'
+                    ? 'bg-[#21262D] text-[#E6EDF3]'
+                    : 'text-[#8B949E] hover:text-[#E6EDF3]'
+                }`}
+              >
+                ნებართვები
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={settingsSubTab === 'ota'}
+                onClick={() => setSettingsSubTab('ota')}
+                className={`rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+                  settingsSubTab === 'ota'
+                    ? 'bg-[#21262D] text-[#E6EDF3]'
+                    : 'text-[#8B949E] hover:text-[#E6EDF3]'
+                }`}
+              >
+                OTA განახლება
+              </button>
+            </div>
+
+            {settingsSubTab === 'permissions' ? (
+              <PermissionsManager variant="settings" />
+            ) : (
+              <OtaUpdaterView
+                currentVersion={currentAppVersion}
+                lastCheck={lastOtaCheck}
+                isChecking={isCheckingOta}
+                checkError={otaCheckError}
+                onRunCheck={(owner, repo) => void handleCheckOta(owner, repo)}
+                onOpenModalPreview={handleOpenUpdateModalPreview}
+                onVersionReset={() => setCurrentAppVersion(getCurrentAppVersion())}
+              />
+            )}
+          </div>
+        )}
+
         {activeTab === 'android' && <AndroidProjectView />}
       </main>
+
+      {/* პირველი გაშვების ერთიანი ნებართვების მოდალი */}
+      {showFirstLaunchPermissions && (
+        <PermissionsManager
+          variant="first-launch"
+          onClose={handleCloseFirstLaunchPermissions}
+        />
+      )}
+
+      {/* OTA განახლებისა და „რა განახლდა“ მოდალი */}
+      <UpdateModal
+        isOpen={isUpdateModalOpen}
+        mode={updateModalMode}
+        currentVersion={lastOtaCheck?.currentVersion ?? currentAppVersion}
+        latestVersion={lastOtaCheck?.latestVersion ?? '1.1.0'}
+        rawChangelog={
+          lastOtaCheck?.changelog ??
+          'გაუმჯობესდა BLE TPMS სენსორების სიგნალის ფილტრაცია\nდაემატა Android 12–15 ნებართვების ერთიანი მენეჯერი\nდაემატა APK განახლების შემდეგ ავტომატური გახსნა'
+        }
+        distZipSize={lastOtaCheck?.distZipSize ?? 1482000}
+        isUpdating={isApplyingOta}
+        progress={otaProgress}
+        errorMessage={otaApplyError}
+        onUpdate={() => void handleApplyOtaUpdate()}
+        onRetry={() => void handleApplyOtaUpdate()}
+        onClose={() => {
+          if (!isApplyingOta) {
+            setIsUpdateModalOpen(false);
+          }
+        }}
+      />
     </div>
   );
 }
