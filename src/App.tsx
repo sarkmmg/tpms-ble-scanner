@@ -22,6 +22,7 @@ import { evaluateTireHealth, tpmsStorage } from './lib/tpmsStorage';
 import { downloadAndroidProjectZip } from './lib/androidProjectFiles';
 import {
   formatBleRssi,
+  formatRawHexSpaced,
   isValidBleRssi,
   startKnownSensorsMonitoring,
   startLivePairingDiscovery,
@@ -65,6 +66,7 @@ export default function App() {
   const [notice, setNotice] = useState<string | null>(null);
   const [showSettingsLink, setShowSettingsLink] = useState(false);
   const [copiedMac, setCopiedMac] = useState(false);
+  const [copiedHex, setCopiedHex] = useState(false);
 
   // უხმაურო OTA განახლების მდგომარეობა
   const [otaResult, setOtaResult] = useState<OtaUpdateCheckResult | null>(null);
@@ -307,6 +309,16 @@ export default function App() {
     }
   };
 
+  const handleCopyHex = async (hexText: string) => {
+    try {
+      await navigator.clipboard.writeText(hexText);
+      setCopiedHex(true);
+      window.setTimeout(() => setCopiedHex(false), 1400);
+    } catch {
+      // იგნორირება
+    }
+  };
+
   const handleApplyOta = async () => {
     if (!otaResult?.distZipUrl) return;
     setIsApplyingOta(true);
@@ -343,6 +355,9 @@ export default function App() {
   const selectedData = tires[selectedTire];
   const selectedHealth = selectedData
     ? evaluateTireHealth(selectedData, settings)
+    : null;
+  const selectedSpacedHex = selectedData
+    ? formatRawHexSpaced(selectedData.rawHex)
     : null;
   const isSelectedPairing = pairingTire === selectedTire;
 
@@ -459,7 +474,9 @@ export default function App() {
                     ? selectedHealth.alertReasons[0]
                     : selectedHealth.overall === 'ok'
                       ? 'ნორმაშია'
-                      : 'მონაცემი არ არის'}
+                      : selectedSpacedHex
+                        ? 'RAW HEX'
+                        : 'მონაცემი არ არის'}
                 </span>
               )}
 
@@ -547,10 +564,41 @@ export default function App() {
                 </p>
               )}
 
+              {/* RAW HEX პაკეტი (manufacturerSpecificData) + HEX კოპირება */}
+              {selectedSpacedHex && (
+                <div className="flex flex-col gap-1.5 w-full min-w-0 rounded-xl border border-[#21262D] bg-[#0D1117] p-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-medium text-[#8B949E]">
+                      RAW HEX (Manufacturer Data)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyHex(selectedSpacedHex)}
+                      className="inline-flex items-center gap-1 rounded border border-[#30363D] bg-[#161B22] px-2 py-0.5 text-[10px] font-medium text-[#58A6FF] transition-colors hover:border-[#58A6FF]/60 whitespace-nowrap cursor-pointer"
+                    >
+                      {copiedHex ? (
+                        <>
+                          <Check className="h-3 w-3 text-[#3FB950]" aria-hidden="true" />
+                          <span className="text-[#3FB950]">დაკოპირდა</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" aria-hidden="true" />
+                          HEX კოპირება
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="w-full min-w-0 font-mono text-[11px] leading-relaxed text-[#C9D1D9] break-all whitespace-pre-wrap">
+                    {selectedSpacedHex}
+                  </div>
+                </div>
+              )}
+
               {/* ნეიტრალური დამხმარე ინფორმაცია: MAC მისამართი და ბოლო განახლების დრო */}
               <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#21262D] text-xs">
                 <div className="flex items-center gap-1.5 min-w-0 font-mono text-[#C9D1D9]">
-                  <span className="truncate">{selectedData.macAddress}</span>
+                  <span className="break-all">{selectedData.macAddress}</span>
                   <button
                     type="button"
                     onClick={() => void handleCopyMac(selectedData.macAddress)}

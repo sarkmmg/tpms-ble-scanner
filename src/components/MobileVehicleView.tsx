@@ -18,6 +18,7 @@ import { formatPressure } from '../lib/tpmsProtocol';
 import { evaluateTireHealth } from '../lib/tpmsStorage';
 import {
   formatBleRssi,
+  formatRawHexSpaced,
   isValidBleRssi,
   triggerHapticFeedback,
 } from '../services/bleScanner';
@@ -137,19 +138,25 @@ function CompactTireCard({
   }
 
   const macTail = data ? data.macAddress.slice(-8) : null;
+  const spacedRawHex = data ? formatRawHexSpaced(data.rawHex) : null;
 
-  // ბარათზე ყოველთვის ჩანს მხოლოდ რეალური წნევა ან "—" (არასდროს 127 ან RSSI)
+  // თუ წნევა ამოიცნო — აჩვენებს წნევას; თუ ვერ ამოიცნო და RAW HEX არსებობს — აჩვენებს RAW HEX-ს
   const primaryMetric =
     data?.pressurePsi != null
       ? formatPressure(data.pressurePsi, settings.pressureUnit)
-      : '—';
+      : spacedRawHex ?? '—';
+
+  const isShowingRawHexOnCard =
+    data != null && data.pressurePsi == null && spacedRawHex !== null;
 
   const primaryColorClass =
     health?.pressureState === 'alert'
       ? 'text-[#F85149]'
       : health?.pressureState === 'ok'
         ? 'text-[#3FB950]'
-        : 'text-[#8B949E]';
+        : isShowingRawHexOnCard
+          ? 'text-[#58A6FF]'
+          : 'text-[#8B949E]';
 
   // ზედა მარჯვენა მაჩვენებელი: დამჯდარი ბატარეა (წითელი) ან მხოლოდ ვალიდური RSSI (არასდროს 127 dBm)
   const topRightMetric =
@@ -209,7 +216,9 @@ function CompactTireCard({
       ) : data ? (
         <div className="space-y-0.5 min-w-0">
           <div
-            className={`font-mono text-base font-bold leading-tight tabular-nums truncate ${primaryColorClass}`}
+            className={`font-mono font-bold leading-tight tabular-nums truncate ${
+              isShowingRawHexOnCard ? 'text-[11px]' : 'text-base'
+            } ${primaryColorClass}`}
           >
             {primaryMetric}
           </div>

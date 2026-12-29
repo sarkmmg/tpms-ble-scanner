@@ -57,6 +57,90 @@ export function formatBleRssi(rssi: number | null | undefined): string {
   return rssi > 0 ? `+${rssi} dBm` : `${rssi} dBm`;
 }
 
+export interface RssiProximityInfo {
+  distanceLabel: string;
+  barPercent: number;
+  colorClass: string;
+  barColorClass: string;
+}
+
+/**
+ * აბრუნებს სიგნალის სიძლიერის ზოლის პროცენტს, ფერს და მიახლოებით მანძილს ქართულად.
+ */
+export function estimateRssiProximity(rssi: number): RssiProximityInfo {
+  // -100 dBm -> 8%, 0 dBm და ზემოთ -> 100%
+  const normalized = Math.max(8, Math.min(100, Math.round(((rssi + 105) / 105) * 100)));
+
+  if (rssi >= -45) {
+    return {
+      distanceLabel: '~0–10 სმ',
+      barPercent: normalized,
+      colorClass: 'text-[#3FB950]',
+      barColorClass: 'bg-[#3FB950]',
+    };
+  }
+  if (rssi >= -58) {
+    return {
+      distanceLabel: '~0.5 მ',
+      barPercent: normalized,
+      colorClass: 'text-[#58A6FF]',
+      barColorClass: 'bg-[#58A6FF]',
+    };
+  }
+  if (rssi >= -72) {
+    return {
+      distanceLabel: '~2 მ',
+      barPercent: normalized,
+      colorClass: 'text-[#D29922]',
+      barColorClass: 'bg-[#D29922]',
+    };
+  }
+  if (rssi >= -85) {
+    return {
+      distanceLabel: '~5 მ',
+      barPercent: normalized,
+      colorClass: 'text-[#8B949E]',
+      barColorClass: 'bg-[#8B949E]',
+    };
+  }
+  return {
+    distanceLabel: 'შორს',
+    barPercent: normalized,
+    colorClass: 'text-[#F85149]',
+    barColorClass: 'bg-[#F85149]',
+  };
+}
+
+/**
+ * აფორმატებს manufacturerSpecificData-ს წასაკითხ RAW HEX ბაიტებად:
+ * მაგ. "0x00AC: 01020304" -> "0x00AC: 01 02 03 04".
+ */
+export function formatRawHexSpaced(rawHex: string | null | undefined): string | null {
+  const trimmed = rawHex?.trim();
+  if (!trimmed || trimmed === '—') return null;
+
+  return trimmed
+    .split('|')
+    .map((segment) => {
+      const part = segment.trim();
+      if (!part) return '';
+      if (part.includes(':')) {
+        const idx = part.indexOf(':');
+        const prefix = part.slice(0, idx).trim();
+        const hex = part
+          .slice(idx + 1)
+          .replace(/[^0-9A-Fa-f]/g, '')
+          .toUpperCase();
+        const spaced = hex.match(/.{1,2}/g)?.join(' ') ?? hex;
+        return spaced ? `${prefix}: ${spaced}` : prefix;
+      }
+      const hex = part.replace(/[^0-9A-Fa-f]/g, '').toUpperCase();
+      return hex.match(/.{1,2}/g)?.join(' ') ?? part;
+    })
+    .filter(Boolean)
+    .join(' | ');
+}
+
 interface TpmsBleNativePlugin {
   requestBlePermissions(): Promise<{ granted: boolean }>;
   startPairingScan(options: {
