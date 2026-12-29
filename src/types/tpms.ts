@@ -17,7 +17,28 @@ export interface TireSensorData {
   pressurePsi?: number | null;
   temperatureC?: number | null;
   batteryPct?: number | null;
+  alarmActive?: boolean;
   lastUpdated: number;
+}
+
+export interface TpmsSettings {
+  pairingRssi: number;
+  monitoringRssi: number;
+  pressureUnit: PressureUnit;
+  minPressurePsi: number;
+}
+
+export type MetricHealthState = 'ok' | 'alert' | 'neutral';
+
+export interface TireHealthStatus {
+  overall: 'ok' | 'alert';
+  isLowPressure: boolean;
+  isLowBattery: boolean;
+  isSignalLost: boolean;
+  pressureState: MetricHealthState;
+  batteryState: MetricHealthState;
+  signalState: MetricHealthState;
+  alertReasons: string[];
 }
 
 export interface DecodedTpmsPayload {

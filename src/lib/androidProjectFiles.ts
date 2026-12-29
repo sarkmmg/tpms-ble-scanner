@@ -12,6 +12,7 @@ import tpmsScreenKt from '@/app/src/main/java/com/example/tpmsscanner/ui/TpmsScr
 import updateReceiverJava from '@/android/app/src/main/java/com/example/tpmsscanner/UpdateReceiver.java?raw';
 import permissionsManagerJava from '@/android/app/src/main/java/com/example/tpmsscanner/PermissionsManager.java?raw';
 import permissionsPluginJava from '@/android/app/src/main/java/com/example/tpmsscanner/TpmsPermissionsPlugin.java?raw';
+import blePluginJava from '@/android/app/src/main/java/com/example/tpmsscanner/TpmsBlePlugin.java?raw';
 import { triggerZipDownload } from './zipBuilder';
 
 export interface AndroidProjectFile {
@@ -24,6 +25,14 @@ export interface AndroidProjectFile {
 }
 
 export const ANDROID_PROJECT_FILES: AndroidProjectFile[] = [
+  {
+    path: 'android/app/src/main/java/com/example/tpmsscanner/TpmsBlePlugin.java',
+    label: 'TpmsBlePlugin.java',
+    language: 'kotlin',
+    group: 'Kotlin წყარო',
+    description: 'რეალური BLE TPMS სკანერი ორმაგი RSSI დიაპაზონით (-45..-40 დაწყვილება / -95 მონიტორინგი)',
+    content: blePluginJava,
+  },
   {
     path: 'app/src/main/java/com/example/tpmsscanner/MainActivity.kt',
     label: 'MainActivity.kt',

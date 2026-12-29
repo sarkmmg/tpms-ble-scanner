@@ -5,11 +5,19 @@
     color-scheme: dark;
   }
 
+  html,
+  body {
+    overflow-x: hidden;
+    max-width: 100%;
+  }
+
   body {
     font-family: "Noto Sans Georgian", "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     background-color: #0D1117;
     color: #E6EDF3;
     letter-spacing: 0.01em;
+    padding-top: env(safe-area-inset-top);
+    padding-bottom: env(safe-area-inset-bottom);
   }
 
   code,
