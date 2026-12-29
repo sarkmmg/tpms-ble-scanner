@@ -14,6 +14,7 @@ import {
   parseChangelogItems,
   parseReleaseChangelog,
 } from '../utils/changelogParser';
+import { openExternalUrl } from './bleScanner';
 
 /** localStorage გასაღებები OTA მდგომარეობისა და GitHub რეპოზიტორიის პარამეტრებისთვის */
 export const OTA_STORAGE_KEYS = {
@@ -73,6 +74,14 @@ export interface OtaUpdateCheckResult {
   distZipUrl: string | null;
   /** `dist.zip` ფაილის ზომა ბაიტებში */
   distZipSize: number | null;
+  /** `.apk` ფაილის პირდაპირი ჩამოტვირთვის ბმული (native განახლებისთვის) */
+  apkUrl: string | null;
+  /** `.apk` ფაილის ზომა ბაიტებში */
+  apkSize: number | null;
+  /** `.apk` ფაილის სახელი */
+  apkFileName: string | null;
+  /** საჭიროა თუ არა native APK განახლება (მაგ. major ვერსია ან dist.zip-ის არარსებობა) */
+  requiresNativeApk: boolean;
   /** დამუშავებული ქართული აღწერა */
   changelog: string;
   /** ქართული ცვლილებების სია პუნქტებად */
@@ -362,17 +371,35 @@ export async function checkForOtaUpdate(options?: {
     release.assets?.find(
       (asset) => asset.name.toLowerCase() === 'dist.zip'
     ) ?? null;
+  const apkAsset =
+    release.assets?.find((asset) =>
+      asset.name.toLowerCase().endsWith('.apk')
+    ) ?? null;
+
+  const parsedCurrent = parseSemver(currentVersion);
+  const parsedLatest = parseSemver(latestVersion);
+  const isMajorUpgrade =
+    parsedCurrent !== null &&
+    parsedLatest !== null &&
+    parsedLatest.major > parsedCurrent.major;
+  const bodyRequestsNative = /\[native-apk\]/i.test(release.body ?? '');
+  const requiresNativeApk =
+    isNewer &&
+    Boolean(apkAsset) &&
+    (!distZipAsset || isMajorUpgrade || bodyRequestsNative);
 
   const changelog = parseReleaseChangelog(release.body);
   const changelogItems = parseChangelogItems(release.body);
 
   let message: string;
   if (!isNewer) {
-    message = `აპლიკაცია განახლებულია (ვერსია ${currentVersion}).`;
-  } else if (!distZipAsset) {
-    message = `ნაპოვნია ახალი ვერსია (${latestVersion}), მაგრამ რელიზში dist.zip ფაილი არ არის.`;
+    message = 'თქვენ გაქვთ უახლესი ვერსია';
+  } else if (requiresNativeApk) {
+    message = `ხელმისაწვდომია ახალი APK განახლება: v${currentVersion} → v${latestVersion}`;
+  } else if (distZipAsset) {
+    message = `ხელმისაწვდომია ახალი OTA განახლება: v${currentVersion} → v${latestVersion}`;
   } else {
-    message = `ხელმისაწვდომია ახალი OTA განახლება: ${currentVersion} → ${latestVersion}`;
+    message = `ნაპოვნია ახალი ვერსია (v${latestVersion}), მაგრამ რელიზში dist.zip ან APK ფაილი არ არის.`;
   }
 
   return {
@@ -381,6 +408,10 @@ export async function checkForOtaUpdate(options?: {
     latestVersion,
     distZipUrl: distZipAsset?.browser_download_url ?? null,
     distZipSize: distZipAsset?.size ?? null,
+    apkUrl: apkAsset?.browser_download_url ?? null,
+    apkSize: apkAsset?.size ?? null,
+    apkFileName: apkAsset?.name ?? null,
+    requiresNativeApk,
     changelog: changelog || DEFAULT_GEORGIAN_CHANGELOG,
     changelogItems,
     releaseName: release.name?.trim() || `v${latestVersion}`,
@@ -483,6 +514,37 @@ export async function downloadAndApplyOtaUpdate(
       }
     }
   }
+}
+
+/**
+ * იწყებს native APK ფაილის ჩამოტვირთვას/ინსტალაციას (Android-ზე სისტემური
+ * ბრაუზერის/ინსტალერის ინტენტით, ვებში — პირდაპირი ჩამოტვირთვით).
+ */
+export async function downloadAndInstallApk(
+  update: Pick<OtaUpdateCheckResult, 'apkUrl' | 'apkFileName' | 'latestVersion'>,
+  onProgress?: (progress: OtaApplyProgress) => void
+): Promise<void> {
+  if (!update.apkUrl) {
+    throw new Error('რელიზში APK ფაილის ბმული ვერ მოიძებნა.');
+  }
+
+  const version = normalizeVersion(update.latestVersion);
+  onProgress?.({
+    stage: 'downloading',
+    percent: 35,
+    message: `იწყება ${update.apkFileName || `v${version}.apk`}-ის ჩამოტვირთვა...`,
+  });
+
+  const opened = await openExternalUrl(update.apkUrl);
+  if (!opened) {
+    throw new Error('APK ფაილის ჩამოტვირთვის გახსნა ვერ მოხერხდა.');
+  }
+
+  onProgress?.({
+    stage: 'completed',
+    percent: 100,
+    message: 'APK ჩამოტვირთვა დაწყებულია — დასრულებისას დაადასტურეთ ინსტალაცია.',
+  });
 }
 
 /**

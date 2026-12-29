@@ -512,6 +512,8 @@ export default function App() {
       <SettingsModal
         isOpen={isSettingsOpen}
         settings={settings}
+        initialUpdateResult={otaResult}
+        onUpdateFound={(res) => setOtaResult(res)}
         onSave={handleSaveSettings}
         onClose={() => setIsSettingsOpen(false)}
       />

@@ -42,6 +42,7 @@ interface TpmsBleNativePlugin {
   savePreference(options: { key: string; value: string }): Promise<void>;
   getPreference(options: { key: string }): Promise<{ value: string | null }>;
   removePreference(options: { key: string }): Promise<void>;
+  openExternalUrl(options: { url: string }): Promise<void>;
   addListener(
     eventName: 'pairingFound',
     listenerFunc: (sensor: RawBleSensorPayload) => void
@@ -88,6 +89,32 @@ export async function removeNativePreference(key: string): Promise<void> {
     await TpmsBle.removePreference({ key });
   } catch {
     // იგნორირება
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<boolean> {
+  if (!url.startsWith('https://') && !url.startsWith('http://')) {
+    return false;
+  }
+  if (Capacitor.isNativePlatform()) {
+    try {
+      await TpmsBle.openExternalUrl({ url });
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const link = document.createElement('a');
+    link.href = url;
+    link.rel = 'noopener noreferrer';
+    link.download = '';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    return true;
+  } catch {
+    return false;
   }
 }
 
