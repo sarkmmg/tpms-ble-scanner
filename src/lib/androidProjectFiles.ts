@@ -9,9 +9,9 @@ import tpmsModelsKt from '@/app/src/main/java/com/example/tpmsscanner/TpmsModels
 import tpmsStorageKt from '@/app/src/main/java/com/example/tpmsscanner/TpmsStorage.kt?raw';
 import bleTpmsScannerKt from '@/app/src/main/java/com/example/tpmsscanner/BleTpmsScanner.kt?raw';
 import tpmsScreenKt from '@/app/src/main/java/com/example/tpmsscanner/ui/TpmsScreen.kt?raw';
-import updateReceiverKt from '@/android/app/src/main/java/com/example/tpmsscanner/UpdateReceiver.kt?raw';
-import permissionsManagerKt from '@/android/app/src/main/java/com/example/tpmsscanner/PermissionsManager.kt?raw';
-import permissionsPluginKt from '@/android/app/src/main/java/com/example/tpmsscanner/TpmsPermissionsPlugin.kt?raw';
+import updateReceiverJava from '@/android/app/src/main/java/com/example/tpmsscanner/UpdateReceiver.java?raw';
+import permissionsManagerJava from '@/android/app/src/main/java/com/example/tpmsscanner/PermissionsManager.java?raw';
+import permissionsPluginJava from '@/android/app/src/main/java/com/example/tpmsscanner/TpmsPermissionsPlugin.java?raw';
 import { triggerZipDownload } from './zipBuilder';
 
 export interface AndroidProjectFile {
@@ -33,28 +33,28 @@ export const ANDROID_PROJECT_FILES: AndroidProjectFile[] = [
     content: mainActivityKt,
   },
   {
-    path: 'app/src/main/java/com/example/tpmsscanner/PermissionsManager.kt',
-    label: 'PermissionsManager.kt',
+    path: 'android/app/src/main/java/com/example/tpmsscanner/PermissionsManager.java',
+    label: 'PermissionsManager.java',
     language: 'kotlin',
     group: 'Kotlin წყარო',
     description: 'ერთიანი Android 11/12/13–15 ნებართვების მენეჯერი და პარამეტრების გახსნა',
-    content: permissionsManagerKt,
+    content: permissionsManagerJava,
   },
   {
-    path: 'app/src/main/java/com/example/tpmsscanner/TpmsPermissionsPlugin.kt',
-    label: 'TpmsPermissionsPlugin.kt',
+    path: 'android/app/src/main/java/com/example/tpmsscanner/TpmsPermissionsPlugin.java',
+    label: 'TpmsPermissionsPlugin.java',
     language: 'kotlin',
     group: 'Kotlin წყარო',
     description: 'Capacitor 9 ნებართვების პლაგინი checkPermissions/requestPermissions მეთოდებით',
-    content: permissionsPluginKt,
+    content: permissionsPluginJava,
   },
   {
-    path: 'app/src/main/java/com/example/tpmsscanner/UpdateReceiver.kt',
-    label: 'UpdateReceiver.kt',
+    path: 'android/app/src/main/java/com/example/tpmsscanner/UpdateReceiver.java',
+    label: 'UpdateReceiver.java',
     language: 'kotlin',
     group: 'Kotlin წყარო',
     description: 'APK განახლების (MY_PACKAGE_REPLACED) შემდეგ ავტომატური გახსნა და Android 14/15 შეტყობინება',
-    content: updateReceiverKt,
+    content: updateReceiverJava,
   },
   {
     path: 'app/src/main/java/com/example/tpmsscanner/BleTpmsScanner.kt',

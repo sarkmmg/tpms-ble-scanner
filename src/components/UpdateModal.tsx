@@ -5,9 +5,12 @@
  *  - `whats-new`: განახლების შემდეგ „რა განახლდა“ ფანჯარა (ზედა ბეიჯი `vX.Y.Z`)
  */
 
-import { useEffect, useMemo } from 'react';
-import { AlertCircle, ArrowRight, Download, RefreshCw, X } from 'lucide-react';
-import { parseChangelogItems } from '../utils/changelogParser';
+import { useEffect, useMemo, useState } from 'react';
+import { AlertCircle, Download, RefreshCw, X } from 'lucide-react';
+import {
+  DEFAULT_GEORGIAN_CHANGELOG,
+  parseChangelogItems,
+} from '../utils/changelogParser';
 import { normalizeVersion, type OtaApplyProgress } from '../services/updater';
 
 export type UpdateModalMode = 'available' | 'whats-new';
@@ -32,9 +35,9 @@ export interface UpdateModalProps {
   /** შეცდომის ტექსტი ქართულად (თუ განახლება ვერ მოხერხდა) */
   errorMessage?: string | null;
   /** „განახლება“ ღილაკზე დაჭერის დამმუშავებელი */
-  onUpdate?: () => void;
+  onUpdate?: () => void | Promise<void>;
   /** „ხელახლა ცდა“ ღილაკზე დაჭერის დამმუშავებელი */
-  onRetry?: () => void;
+  onRetry?: () => void | Promise<void>;
   /** მოდალის დახურვის დამმუშავებელი („მოგვიანებით“ და × ღილაკი) */
   onClose: () => void;
 }
@@ -66,11 +69,24 @@ export function UpdateModal({
   onRetry,
   onClose,
 }: UpdateModalProps) {
-  // ქართული ცვლილებების სია changelogParser.ts-დან
-  const changelogItems = useMemo(
-    () => parseChangelogItems(rawChangelog),
-    [rawChangelog]
-  );
+  const [internalError, setInternalError] = useState<string | null>(null);
+
+  // ქართული ცვლილებების სია changelogParser.ts-დან (უსაფრთხო fallback-ით)
+  const changelogItems = useMemo(() => {
+    try {
+      const items = parseChangelogItems(rawChangelog);
+      return items.length > 0 ? items : [DEFAULT_GEORGIAN_CHANGELOG];
+    } catch {
+      return [DEFAULT_GEORGIAN_CHANGELOG];
+    }
+  }, [rawChangelog]);
+
+  // მოდალის გახსნისას ან ახალი სტატუსისას შიდა შეცდომის გასუფთავება
+  useEffect(() => {
+    if (isOpen) {
+      setInternalError(null);
+    }
+  }, [isOpen, mode, errorMessage]);
 
   // Escape ღილაკით დახურვა (როცა ჩამოტვირთვა არ მიმდინარეობს)
   useEffect(() => {
@@ -94,6 +110,7 @@ export function UpdateModal({
     0,
     Math.min(100, Math.round(progress?.percent ?? 0))
   );
+  const activeError = errorMessage || internalError;
 
   const handleBackdropClick = () => {
     if (!isUpdating) {
@@ -101,13 +118,32 @@ export function UpdateModal({
     }
   };
 
-  const handleRetryClick = () => {
-    if (onRetry) {
-      onRetry();
-    } else if (onUpdate) {
-      onUpdate();
+  // უსაფრთხო გამოძახება — შეცდომისას აპი არასდროს ჩამოიშლება
+  const runSafely = (handler?: () => void | Promise<void>) => {
+    if (!handler || isUpdating) return;
+    setInternalError(null);
+    try {
+      const maybePromise = handler();
+      if (maybePromise && typeof maybePromise.catch === 'function') {
+        maybePromise.catch((err: unknown) => {
+          setInternalError(
+            err instanceof Error && err.message
+              ? err.message
+              : 'განახლების დაწყება ვერ მოხერხდა. შეამოწმეთ ინტერნეტ კავშირი და სცადეთ ხელახლა.'
+          );
+        });
+      }
+    } catch (err: unknown) {
+      setInternalError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'განახლების დაწყება ვერ მოხერხდა. სცადეთ ხელახლა.'
+      );
     }
   };
+
+  const handleUpdateClick = () => runSafely(onUpdate);
+  const handleRetryClick = () => runSafely(onRetry ?? onUpdate);
 
   return (
     <div
@@ -143,12 +179,11 @@ export function UpdateModal({
             </h2>
 
             {/* ვერსიის შედარება: vX.Y.Z → vX.Y.W */}
-            <div className="flex flex-wrap items-center gap-2 font-mono text-xs tabular-nums">
+            <div className="flex flex-wrap items-center gap-1.5 font-mono text-xs tabular-nums">
               <span className="text-[#8B949E]">{currentLabel}</span>
-              <ArrowRight
-                className="h-3.5 w-3.5 text-[#58A6FF]"
-                aria-hidden="true"
-              />
+              <span className="text-[#58A6FF]" aria-hidden="true">
+                →
+              </span>
               <span className="font-semibold text-[#3FB950]">{latestLabel}</span>
               {formattedSize && !isWhatsNew && (
                 <>
@@ -195,7 +230,7 @@ export function UpdateModal({
           </div>
 
           {/* dist.zip ჩამოტვირთვის პროგრესის ინდიკატორი */}
-          {(isUpdating || progress) && !errorMessage && (
+          {(isUpdating || progress) && !activeError && (
             <div
               className="space-y-2 rounded-lg border border-[#21262D] bg-[#0D1117] p-3.5"
               role="status"
@@ -225,7 +260,7 @@ export function UpdateModal({
           )}
 
           {/* შეცდომის უსაფრთხო ჩვენება და ხელახლა ცდის ღილაკი */}
-          {errorMessage && (
+          {activeError && (
             <div
               role="alert"
               className="rounded-lg border border-[#F85149]/50 bg-[#F85149]/10 p-3.5 text-xs"
@@ -240,7 +275,7 @@ export function UpdateModal({
                     განახლების ჩატვირთვა ვერ მოხერხდა
                   </p>
                   <p className="leading-relaxed text-[#C9D1D9]">
-                    {errorMessage}
+                    {activeError}
                   </p>
                   <p className="text-[11px] text-[#8B949E]">
                     აპლიკაცია აგრძელებს მუშაობას მიმდინარე ვერსიაზე ({currentLabel}).
@@ -286,7 +321,7 @@ export function UpdateModal({
 
               <button
                 type="button"
-                onClick={errorMessage ? handleRetryClick : onUpdate}
+                onClick={activeError ? handleRetryClick : handleUpdateClick}
                 disabled={isUpdating || (!onUpdate && !onRetry)}
                 className="inline-flex items-center justify-center gap-2 rounded-lg bg-[#238636] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2EA043] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap cursor-pointer"
               >
@@ -298,7 +333,7 @@ export function UpdateModal({
                     />
                     იტვირთება...
                   </>
-                ) : errorMessage ? (
+                ) : activeError ? (
                   <>
                     <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
                     ხელახლა ცდა

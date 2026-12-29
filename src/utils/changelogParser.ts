@@ -25,8 +25,8 @@ interface SafeReplacementRule {
  * ლათინური/ქართული ასო, ციფრი ან URL/დომენის/რეპოს/ფაილის სიმბოლოები
  * (/, ., :, -, _, @, \, ?, &, #, =).
  */
-const SAFE_PREFIX = '(?<![A-Za-z0-9\\u10A0-\\u10FF_./:@\\\\?&#=-])';
-const SAFE_SUFFIX = '(?![A-Za-z0-9\\u10A0-\\u10FF_./:@\\\\?&#=-])';
+const SAFE_PREFIX = '(?<![A-Za-z0-9\\u10A0-\\u10FF_./@\\\\?&#=-])(?<!:\\/\\/)';
+const SAFE_SUFFIX = '(?![A-Za-z0-9\\u10A0-\\u10FF_./@\\\\?&#=-])(?!:\\/)';
 
 function buildProtectedRegex(phrasePattern: string): RegExp {
   return new RegExp(`${SAFE_PREFIX}(?:${phrasePattern})${SAFE_SUFFIX}`, 'gi');

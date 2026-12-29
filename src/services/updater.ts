@@ -24,17 +24,14 @@ export const OTA_STORAGE_KEYS = {
 } as const;
 
 /** APK-ის საბაზისო ვერსია (შეიძლება გადაიწეროს VITE_APP_VERSION ცვლადით) */
-export const BASE_APK_VERSION =
-  (import.meta.env.VITE_APP_VERSION as string | undefined)?.trim() || '1.0.0';
+const envVars = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
+
+export const BASE_APK_VERSION = envVars?.VITE_APP_VERSION?.trim() || '1.0.0';
 
 /** ნაგულისხმევი GitHub რეპოზიტორიის პარამეტრები */
 export const DEFAULT_GITHUB_REPO: GitHubRepoConfig = {
-  owner:
-    (import.meta.env.VITE_OTA_GITHUB_OWNER as string | undefined)?.trim() ||
-    'sarkmmg',
-  repo:
-    (import.meta.env.VITE_OTA_GITHUB_REPO as string | undefined)?.trim() ||
-    'tpms-ble-scanner',
+  owner: envVars?.VITE_OTA_GITHUB_OWNER?.trim() || 'sarkmmg',
+  repo: envVars?.VITE_OTA_GITHUB_REPO?.trim() || 'tpms-ble-scanner',
 };
 
 export interface GitHubRepoConfig {
@@ -426,14 +423,16 @@ export async function downloadAndApplyOtaUpdate(
       message: `მიმდინარეობს ვერსია ${version}-ის ჩამოტვირთვა...`,
     });
 
-    // ჩამოტვირთვის პროგრესის მოსმენა
+    // ჩამოტვირთვის პროგრესის მოსმენა (Capacitor Updater v9 updaterEvent)
     downloadListener = await CapacitorUpdater.addListener(
-      'download',
-      (info) => {
+      'updaterEvent',
+      (event) => {
+        if (event.type !== 'download') return;
+        const pct = Math.max(0, Math.min(100, Math.round(event.data.percent)));
         onProgress?.({
           stage: 'downloading',
-          percent: Math.max(0, Math.min(100, Math.round(info.percent))),
-          message: `იტვირთება განახლება (${Math.round(info.percent)}%)...`,
+          percent: pct,
+          message: `იტვირთება განახლება (${pct}%)...`,
         });
       }
     );

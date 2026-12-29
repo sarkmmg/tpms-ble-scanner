@@ -1,34 +1,202 @@
-name: Build Android APK
+name: Build & Release TPMS BLE Scanner (Capacitor 9)
 
 on:
   push:
     branches: [ "main" ]
+    tags: [ "v*.*.*" ]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "რელიზის სემვერ ვერსია (მაგ. 1.0.1 — ცარიელი = ავტომატური)"
+        required: false
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
-  build:
+  build-and-release:
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
 
-      - name: Set up JDK 17
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+
+      - name: Set up JDK 21 (Capacitor 9 / Android Gradle)
         uses: actions/setup-java@v4
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'temurin'
+
+      - name: Resolve versionName and versionCode (100 + github.run_number)
+        id: versioning
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_CODE=$((100 + ${{ github.run_number }}))
+
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            RAW_VERSION="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            RAW_VERSION="${GITHUB_REF#refs/tags/v}"
+          else
+            PKG_VERSION=$(node -p "require('./package.json').version")
+            if [ -z "$PKG_VERSION" ] || [ "$PKG_VERSION" = "0.0.0" ]; then
+              RAW_VERSION="1.0.${{ github.run_number }}"
+            else
+              BASE_MINOR=$(echo "$PKG_VERSION" | awk -F. '{print $1"."$2}')
+              RAW_VERSION="${BASE_MINOR}.${{ github.run_number }}"
+            fi
+          fi
+
+          VERSION_NAME="${RAW_VERSION#v}"
+          echo "version_code=${VERSION_CODE}" >> "$GITHUB_OUTPUT"
+          echo "version_name=${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v${VERSION_NAME}" >> "$GITHUB_OUTPUT"
+          echo "ვერსია: v${VERSION_NAME} (versionCode=${VERSION_CODE})"
+
+      # 1) დამოკიდებულებები + სავალდებულო შემოწმებები + ვებ-ბილდი + Capacitor Android სინქრონიზაცია
+      - name: Install dependencies (npm ci)
+        run: npm ci
+
+      - name: Run unit tests (npm test)
+        run: npm test
+
+      - name: Run TypeScript typecheck (npm run lint)
+        run: npm run lint
+
+      - name: Build web bundle (npm run build)
+        env:
+          VITE_APP_VERSION: ${{ steps.versioning.outputs.version_name }}
+        run: npm run build
+
+      - name: Package OTA web bundle (dist.zip)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f dist/index.html ]; then
+            echo "შეცდომა: dist/index.html ვერ მოიძებნა OTA პაკეტისთვის" >&2
+            exit 1
+          fi
+          rm -f dist.zip
+          (cd dist && zip -r ../dist.zip .)
+          ls -lh dist.zip
+
+      - name: Verify android/ directory & sync Capacitor 9 (npx cap sync android)
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f android/gradlew ]; then
+            echo "შეცდომა: android/gradlew ვერ მოიძებნა — რეპოზიტორიაში Capacitor Android პლატფორმა არასრულია" >&2
+            exit 1
+          fi
+          npx cap sync android
+
+      # 2) signing კონფიგურაციის ზუსტი შემოწმება (არანაირი ჩუმი assembleDebug fallback შეცდომისას)
+      - name: Determine build mode (Release if signing configured, else Debug)
+        id: build_mode
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ] && [ -n "${ANDROID_KEYSTORE_PASSWORD:-}" ] && [ -n "${ANDROID_KEY_ALIAS:-}" ] && [ -n "${ANDROID_KEY_PASSWORD:-}" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "${RUNNER_TEMP}/release.keystore"
+            echo "mode=release" >> "$GITHUB_OUTPUT"
+            echo "რეჟიმი: Signed Release APK (assembleRelease)"
+          else
+            echo "mode=debug" >> "$GITHUB_OUTPUT"
+            echo "რეჟიმი: Debug APK (assembleDebug — signing secrets არ არის მითითებული)"
+          fi
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
 
+      # 3) Release ბილდი (მხოლოდ signing-ის არსებობისას — შეცდომისას ბილდი ეცემა, debug fallback არ არსებობს)
+      - name: Build Signed Release APK
+        if: steps.build_mode.outputs.mode == 'release'
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew assembleRelease --no-daemon \
+            -PversionCode=${{ steps.versioning.outputs.version_code }} \
+            -PversionName=${{ steps.versioning.outputs.version_name }} \
+            -Pandroid.injected.signing.store.file="${RUNNER_TEMP}/release.keystore" \
+            -Pandroid.injected.signing.store.password="${ANDROID_KEYSTORE_PASSWORD}" \
+            -Pandroid.injected.signing.key.alias="${ANDROID_KEY_ALIAS}" \
+            -Pandroid.injected.signing.key.password="${ANDROID_KEY_PASSWORD}"
+
+      # 4) Debug ბილდი (როცა signing secrets არ არის კონფიგურირებული)
       - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon
+        if: steps.build_mode.outputs.mode == 'debug'
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew assembleDebug --no-daemon \
+            -PversionCode=${{ steps.versioning.outputs.version_code }} \
+            -PversionName=${{ steps.versioning.outputs.version_name }}
 
+      # 5) APK-ის არსებობის მკაცრი შემოწმება ზუსტ path-ზე (რომ ბილდი არასდროს დასრულდეს მწვანედ APK-ის გარეშე)
+      - name: Verify APK output path and prepare TPMS-Scanner-vX.Y.Z.apk
+        id: apk_asset
+        shell: bash
+        run: |
+          set -euo pipefail
+          VERSION_NAME="${{ steps.versioning.outputs.version_name }}"
+
+          if [ "${{ steps.build_mode.outputs.mode }}" = "release" ]; then
+            APK_PATH=$(find android/app/build/outputs/apk/release -maxdepth 2 -type f -name "*.apk" ! -name "*-unsigned.apk" | head -n 1 || true)
+          else
+            APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "შეცდომა: APK ფაილი ვერ მოიძებნა მოსალოდნელ გზაზე: ${APK_PATH:-<empty>}" >&2
+            find android/app/build/outputs -maxdepth 4 -ls 2>/dev/null || true
+            exit 1
+          fi
+
+          APK_FILENAME="TPMS-Scanner-v${VERSION_NAME}.apk"
+          cp "$APK_PATH" "./${APK_FILENAME}"
+
+          echo "apk_path=${APK_PATH}" >> "$GITHUB_OUTPUT"
+          echo "apk_filename=${APK_FILENAME}" >> "$GITHUB_OUTPUT"
+          ls -lh "$APK_PATH" "./${APK_FILENAME}" ./dist.zip
+
+      # 6) ატვირთვა GitHub Actions Artifacts-ში (if-no-files-found: error გარანტიას იძლევა, რომ APK ნამდვილად აიტვირთა)
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: tpms-scanner-apk
-          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          path: |
+            ${{ steps.apk_asset.outputs.apk_path }}
+            ${{ steps.apk_asset.outputs.apk_filename }}
+            dist.zip
+
+      # 7) ატვირთვა GitHub Releases-ზე (ორივე ფაილი: dist.zip და TPMS-Scanner-vX.Y.Z.apk)
+      - name: Publish GitHub Release (APK + dist.zip)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.versioning.outputs.tag_name }}
+          name: TPMS BLE სკანერი ${{ steps.versioning.outputs.tag_name }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist.zip
+            ${{ steps.apk_asset.outputs.apk_filename }}
