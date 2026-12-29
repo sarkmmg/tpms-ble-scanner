@@ -1,11 +1,13 @@
 /**
  * TPMS BLE სკანერი — სუფთა მობილური ინტერფეისი (w-full max-w-md mx-auto overflow-x-hidden).
- * - ყველა კონფიგურაცია (RSSI ზღვრები, PSI/BAR, მინ. წნევა) ერთიან ⚙️ Settings მოდალშია.
+ * - ყველა კონფიგურაცია (RSSI ზღვრები, PSI/BAR, მინ. წნევა, განახლება) ერთიან ⚙️ Settings მოდალშია.
+ * - საბურავზე დიდხანს დაჭერისას იხსნება Live BLE კანდიდატების სია (ახლოდან შორს),
+ *   სადაც ზღვარზე მყოფი სიგნალი მწვანედ ინთება ღილაკით „შენახვა“ და ნებისმიერი ირჩევა 1 შეხებით.
  * - ფერადი სტატუსები: წითელი (#F85149) ხარვეზზე/დაბალ წნევაზე/ელემენტზე, მწვანე (#3FB950) ნორმაზე.
  * - მუდმივი შენახვა (localStorage + Android SharedPreferences) ოთხივე საბურავისა და პარამეტრებისთვის.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Capacitor } from '@capacitor/core';
 import { Check, Copy, Download, Settings, Trash2, X } from 'lucide-react';
 import {
@@ -19,9 +21,10 @@ import { formatPressure, formatTimestamp } from './lib/tpmsProtocol';
 import { evaluateTireHealth, tpmsStorage } from './lib/tpmsStorage';
 import { downloadAndroidProjectZip } from './lib/androidProjectFiles';
 import {
+  formatBleRssi,
   isValidBleRssi,
-  startCloseRangePairingScan,
   startKnownSensorsMonitoring,
+  startLivePairingDiscovery,
   type BleScanSession,
 } from './services/bleScanner';
 import { openAndroidAppSettings } from './services/permissions';
@@ -34,6 +37,7 @@ import {
   type OtaUpdateCheckResult,
 } from './services/updater';
 import { MobileVehicleView } from './components/MobileVehicleView';
+import { PairingCandidatesModal } from './components/PairingCandidatesModal';
 import { SettingsModal } from './components/SettingsModal';
 import { UpdateModal, type UpdateModalMode } from './components/UpdateModal';
 
@@ -52,6 +56,10 @@ export default function App() {
   );
   const [selectedTire, setSelectedTire] = useState<TirePosition>('FL');
   const [pairingTire, setPairingTire] = useState<TirePosition | null>(null);
+  const [liveCandidates, setLiveCandidates] = useState<
+    Record<string, TireSensorData>
+  >({});
+  const [pairingScanError, setPairingScanError] = useState<string | null>(null);
   const [justPairedTire, setJustPairedTire] = useState<TirePosition | null>(null);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -75,6 +83,8 @@ export default function App() {
     const session = pairingSessionRef.current;
     pairingSessionRef.current = null;
     setPairingTire(null);
+    setLiveCandidates({});
+    setPairingScanError(null);
     if (session) {
       await session.stop();
     }
@@ -144,6 +154,10 @@ export default function App() {
         const merged: TireSensorData = {
           ...prev,
           ...updated,
+          name:
+            updated.name && updated.name !== 'უცნობი BLE'
+              ? updated.name
+              : prev.name,
           pressurePsi: updated.pressurePsi ?? prev.pressurePsi,
           temperatureC: updated.temperatureC ?? prev.temperatureC,
           batteryPct: updated.batteryPct ?? prev.batteryPct,
@@ -172,7 +186,7 @@ export default function App() {
     setSelectedTire(pos);
   }, []);
 
-  // დიდხანს დაჭერა (~600ms) — პირდაპირ იძახებს OS BLE ნებართვას და იწყებს ახლო დაწყვილებას
+  // დიდხანს დაჭერა (~600ms) — ხსნის Live BLE კანდიდატების მოდალს და უშვებს უწყვეტ სკანირებას
   const handleLongPressPair = useCallback(
     async (pos: TirePosition) => {
       setSelectedTire(pos);
@@ -188,32 +202,41 @@ export default function App() {
       await monitoringSessionRef.current?.stop();
       monitoringSessionRef.current = null;
 
-      const excludedMacs = (
-        Object.entries(tiresRef.current) as Array<[TirePosition, TireSensorData]>
-      )
-        .filter(([p]) => p !== pos)
-        .map(([, d]) => d.macAddress);
-
+      setLiveCandidates({});
+      setPairingScanError(null);
       setPairingTire(pos);
 
-      const session = await startCloseRangePairingScan({
+      const session = await startLivePairingDiscovery({
         rssiThreshold: settings.pairingRssi,
-        excludedMacs,
-        onSensorPaired: (sensor) => {
-          pairingSessionRef.current = null;
-          setPairingTire(null);
-          tpmsStorage.saveTire(pos, sensor);
-          setTires((prev) => ({ ...prev, [pos]: sensor }));
-          setJustPairedTire(pos);
-          setNotice(`${TIRE_LABELS[pos]} შენახულია (${sensor.rssi} dBm)`);
-          window.setTimeout(() => {
-            setJustPairedTire((curr) => (curr === pos ? null : curr));
-          }, 2200);
+        onCandidateDetected: (candidate) => {
+          setLiveCandidates((prev) => {
+            const existing = prev[candidate.macAddress];
+            const merged: TireSensorData = existing
+              ? {
+                  ...existing,
+                  ...candidate,
+                  name:
+                    candidate.name && candidate.name !== 'უცნობი BLE'
+                      ? candidate.name
+                      : existing.name,
+                  rawHex:
+                    candidate.rawHex && candidate.rawHex !== '—'
+                      ? candidate.rawHex
+                      : existing.rawHex,
+                  pressurePsi: candidate.pressurePsi ?? existing.pressurePsi,
+                  temperatureC: candidate.temperatureC ?? existing.temperatureC,
+                  batteryPct: candidate.batteryPct ?? existing.batteryPct,
+                }
+              : candidate;
+            return {
+              ...prev,
+              [candidate.macAddress]: merged,
+            };
+          });
         },
         onError: (msg) => {
           pairingSessionRef.current = null;
-          setPairingTire(null);
-          setNotice(msg);
+          setPairingScanError(msg);
           setShowSettingsLink(msg.includes('ნებართვა'));
         },
       });
@@ -223,6 +246,27 @@ export default function App() {
       }
     },
     [pairingTire, settings.pairingRssi, stopPairing]
+  );
+
+  // Live სიიდან 1 შეხებით არჩევა და შენახვა არჩეულ საბურავზე
+  const handleSelectCandidate = useCallback(
+    async (candidate: TireSensorData) => {
+      const targetPos = pairingTire;
+      if (!targetPos) return;
+
+      await stopPairing();
+      tpmsStorage.saveTire(targetPos, candidate);
+      setTires((prev) => ({ ...prev, [targetPos]: candidate }));
+      setSelectedTire(targetPos);
+      setJustPairedTire(targetPos);
+      setNotice(
+        `${TIRE_LABELS[targetPos]} შენახულია (${formatBleRssi(candidate.rssi)})`
+      );
+      window.setTimeout(() => {
+        setJustPairedTire((curr) => (curr === targetPos ? null : curr));
+      }, 2200);
+    },
+    [pairingTire, stopPairing]
   );
 
   const handleSaveSettings = (next: TpmsSettings) => {
@@ -278,6 +322,23 @@ export default function App() {
       setIsApplyingOta(false);
     }
   };
+
+  const assignedTireByMac = useMemo(() => {
+    const map: Record<string, TirePosition> = {};
+    for (const [pos, data] of Object.entries(tires) as Array<
+      [TirePosition, TireSensorData | undefined]
+    >) {
+      if (data?.macAddress) {
+        map[data.macAddress] = pos;
+      }
+    }
+    return map;
+  }, [tires]);
+
+  const candidateList = useMemo(
+    () => Object.values(liveCandidates),
+    [liveCandidates]
+  );
 
   const selectedData = tires[selectedTire];
   const selectedHealth = selectedData
@@ -336,7 +397,7 @@ export default function App() {
           onLongPressPair={(pos) => void handleLongPressPair(pos)}
         />
 
-        {/* მოკლე სტატუსის შეტყობინება (შეცდომის ან შენახვისას) */}
+        {/* მოკლე სტატუსის შეტყობინება */}
         {notice && (
           <div className="flex items-center justify-between gap-2 rounded-xl border border-[#30363D] bg-[#161B22] px-3 py-2 text-xs text-[#C9D1D9]">
             <span className="truncate">{notice}</span>
@@ -425,7 +486,7 @@ export default function App() {
 
           {isSelectedPairing ? (
             <p className="pt-3 text-xs text-[#3FB950] animate-pulse">
-              ვეძებ სიგნალს ({settings.pairingRssi} dBm) — მიადეთ ტელეფონი სენსორს (2–5 სმ)...
+              ვეძებ BLE სიგნალებს — აირჩიეთ სენსორი სიიდან...
             </p>
           ) : selectedData && selectedHealth ? (
             <div className="pt-3 space-y-3">
@@ -465,8 +526,8 @@ export default function App() {
                     {!isValidBleRssi(selectedData.rssi)
                       ? '—'
                       : selectedHealth.isSignalLost
-                        ? `ხარვეზი (${selectedData.rssi} dBm)`
-                        : `${selectedData.rssi} dBm`}
+                        ? `ხარვეზი (${formatBleRssi(selectedData.rssi)})`
+                        : formatBleRssi(selectedData.rssi)}
                   </span>
                 </div>
 
@@ -480,7 +541,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* გაფრთხილებების ჩამონათვალი (მხოლოდ წითელი სტატუსისას, თუ 1-ზე მეტი პრობლემაა) */}
               {selectedHealth.alertReasons.length > 1 && (
                 <p className="text-[11px] font-medium text-[#F85149]">
                   {selectedHealth.alertReasons.join(' · ')}
@@ -511,11 +571,25 @@ export default function App() {
             </div>
           ) : (
             <p className="pt-3 text-xs text-[#8B949E]">
-              დასაწყვილებლად დიდხანს დააჭირეთ ბარათს და მიადეთ სენსორს (2–5 სმ).
+              დასაწყვილებლად დიდხანს დააჭირეთ ბარათს და აირჩიეთ სენსორი Live სიიდან.
             </p>
           )}
         </section>
       </div>
+
+      {/* Live BLE კანდიდატების მოდალი (დიდხანს დაჭერისას) */}
+      <PairingCandidatesModal
+        tirePosition={pairingTire}
+        candidates={candidateList}
+        pairingRssiThreshold={settings.pairingRssi}
+        pressureUnit={settings.pressureUnit}
+        assignedTireByMac={assignedTireByMac}
+        scanError={pairingScanError}
+        showSettingsLink={showSettingsLink}
+        onOpenAppSettings={() => void openAndroidAppSettings()}
+        onSelectCandidate={(candidate) => void handleSelectCandidate(candidate)}
+        onClose={() => void stopPairing()}
+      />
 
       {/* ერთიანი პარამეტრების მოდალი (⚙️ Settings) */}
       <SettingsModal

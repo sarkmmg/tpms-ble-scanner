@@ -424,23 +424,29 @@ export function SettingsModal({
 
             {/* სტატუსი: ხელმისაწვდომია ახალი ვერსია */}
             {updateResult && updateResult.hasUpdate && (
-              <div className="space-y-2.5 rounded-lg border border-[#30363D] bg-[#161B22] p-3">
-                <div className="flex items-center justify-between gap-2 text-xs">
-                  <div className="flex items-center gap-1.5 font-mono tabular-nums min-w-0">
-                    <span className="text-[#8B949E]">
-                      v{normalizeVersion(updateResult.currentVersion)}
-                    </span>
-                    <span className="text-[#58A6FF]" aria-hidden="true">
-                      →
-                    </span>
-                    <span className="font-semibold text-[#3FB950]">
-                      v{normalizeVersion(updateResult.latestVersion)}
-                    </span>
-                  </div>
-                  <span className="font-mono text-[10px] text-[#8B949E] shrink-0">
-                    {canInstallOta ? 'OTA' : 'APK'}
-                    {activeArtifactSize ? ` · ${activeArtifactSize}` : ''}
+              <div className="space-y-2.5 rounded-lg border border-[#30363D] bg-[#161B22] p-3 overflow-hidden">
+                {/* ვერსიის ზოლი: flex-wrap + whitespace-nowrap shrink-0 (გადაფარვის გარეშე) */}
+                <div className="flex flex-wrap items-center gap-2 text-xs">
+                  <span className="font-mono tabular-nums text-[#8B949E] whitespace-nowrap shrink-0">
+                    v{normalizeVersion(updateResult.currentVersion)}
                   </span>
+                  <span
+                    className="font-mono text-[#58A6FF] whitespace-nowrap shrink-0"
+                    aria-hidden="true"
+                  >
+                    →
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-[#3FB950] whitespace-nowrap shrink-0">
+                    v{normalizeVersion(updateResult.latestVersion)}
+                  </span>
+                  <span className="rounded border border-[#30363D] bg-[#0D1117] px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#58A6FF] whitespace-nowrap shrink-0">
+                    {canInstallOta ? 'OTA' : 'APK'}
+                  </span>
+                  {activeArtifactSize && (
+                    <span className="font-mono tabular-nums text-[11px] text-[#8B949E] whitespace-nowrap shrink-0">
+                      {activeArtifactSize}
+                    </span>
+                  )}
                 </div>
 
                 {/* ქართული Release Notes */}
@@ -455,7 +461,7 @@ export function SettingsModal({
                           className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-[#58A6FF]"
                           aria-hidden="true"
                         />
-                        <span className="text-[#E6EDF3]">{item}</span>
+                        <span className="text-[#E6EDF3] break-words">{item}</span>
                       </li>
                     ))}
                   </ul>
@@ -488,14 +494,14 @@ export function SettingsModal({
                 )}
 
                 {updateDoneMessage && !updateError && (
-                  <p className="text-[11px] font-medium text-[#3FB950]">
+                  <p className="text-[11px] font-medium text-[#3FB950] break-words">
                     {updateDoneMessage}
                   </p>
                 )}
 
-                {/* გადმოწერა და დაყენება ღილაკი */}
+                {/* გადმოწერა და დაყენება ღილაკი + სრულფასოვანი დაჭერადი APK <a> ბმული */}
                 {canInstallPrimary ? (
-                  <div className="space-y-1.5">
+                  <div className="space-y-2">
                     <button
                       type="button"
                       onClick={() => void handleInstallUpdate(false)}
@@ -518,36 +524,49 @@ export function SettingsModal({
                       )}
                     </button>
 
-                    {/* თუ OTA-სთან ერთად APK-ც დევს, სათადარიგო APK ბმული */}
-                    {canInstallOta && canInstallApk && !isInstallingUpdate && (
-                      <button
-                        type="button"
-                        onClick={() => void handleInstallUpdate(true)}
-                        className="w-full text-center text-[11px] text-[#8B949E] hover:text-[#E6EDF3] cursor-pointer"
-                      >
-                        ან ჩამოტვირთეთ APK ფაილი
-                      </button>
-                    )}
+                    {canInstallOta &&
+                      canInstallApk &&
+                      updateResult.apkUrl &&
+                      !isInstallingUpdate && (
+                        <a
+                          href={updateResult.apkUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          download={updateResult.apkFileName ?? undefined}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void handleInstallUpdate(true);
+                          }}
+                          className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-[#30363D] bg-[#0D1117] px-3 py-2 text-xs font-medium text-[#58A6FF] transition-colors hover:border-[#58A6FF]/60 hover:bg-[#161B22]"
+                        >
+                          <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                          <span className="truncate">
+                            ან ჩამოტვირთეთ APK ფაილი
+                          </span>
+                        </a>
+                      )}
                   </div>
                 ) : (
-                  <p className="text-[11px] text-[#F85149]">
+                  <p className="text-[11px] text-[#F85149] break-words">
                     რელიზში ჩამოსატვირთი dist.zip ან APK ფაილი ვერ მოიძებნა.
                   </p>
                 )}
               </div>
             )}
 
-            {/* შეცდომის შეტყობინება */}
+            {/* შეცდომის შეტყობინება — სრული ჩამოშლა ეკრანის სიგანეში (ჩამოჭრის გარეშე) */}
             {updateError && (
               <div
                 role="alert"
-                className="flex items-start gap-2 rounded-lg border border-[#F85149]/50 bg-[#F85149]/10 px-3 py-2 text-xs text-[#F85149]"
+                className="flex w-full items-start gap-2 overflow-hidden rounded-lg border border-[#F85149]/50 bg-[#F85149]/10 px-3 py-2.5 text-xs text-[#F85149]"
               >
                 <AlertCircle
                   className="mt-0.5 h-3.5 w-3.5 shrink-0"
                   aria-hidden="true"
                 />
-                <span className="leading-relaxed">{updateError}</span>
+                <span className="min-w-0 flex-1 w-full break-all whitespace-pre-wrap overflow-hidden leading-relaxed">
+                  {updateError}
+                </span>
               </div>
             )}
           </div>

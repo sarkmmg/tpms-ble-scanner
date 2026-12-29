@@ -274,7 +274,7 @@ export function UpdateModal({
                   <p className="font-medium text-[#E6EDF3]">
                     განახლების ჩატვირთვა ვერ მოხერხდა
                   </p>
-                  <p className="leading-relaxed text-[#C9D1D9]">
+                  <p className="w-full break-all whitespace-pre-wrap overflow-hidden leading-relaxed text-[#C9D1D9]">
                     {activeError}
                   </p>
                   <p className="text-[11px] text-[#8B949E]">

@@ -28,19 +28,17 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
-import java.util.Arrays;
 import java.util.HashSet;
-import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.regex.Pattern;
 
 /**
- * რეალური Android BLE TPMS სკანერის Capacitor 9 პლაგინი ორმაგი RSSI დიაპაზონით:
- * 1) დაწყვილების რეჟიმი: მკაცრი ახლო ზღვარი (-45..-40 dBm, საწყისი -42 dBm, ~2-5 სმ)
- *    + მკაცრი ვალიდაცია (rssi <= -15 && rssi >= threshold; 127/0/დადებითი/სუსტი 100%-ით იბლოკება)
- *    + TPMS მოწყობილობის ფილტრი (Manufacturer Data, Service UUID 0xFBB0/0x180F/0x181A ან TPMS სახელი).
- * 2) მონიტორინგის რეჟიმი: უკვე შენახული MAC მისამართებისთვის (-95 dBm) 127 dBm-ის დაბლოკვით.
+ * რეალური Android BLE TPMS სკანერის Capacitor 9 პლაგინი:
+ * 1) დაწყვილების რეჟიმი: უწყვეტად აგზავნის ყველა ნაპოვნ BLE მოწყობილობას (მათ შორის
+ *    Non-Connectable და უსახელო სენსორებს, ასევე 0 / +4 / +8 dBm ახლო სიგნალებს).
+ *    იბლოკება მხოლოდ Android-ის შეცდომის კოდი rssi == 127 ან შეუძლებელი დიაპაზონი (> 20 ან < -105).
+ * 2) მონიტორინგის რეჟიმი: უკვე შენახული MAC მისამართების განახლება (-95 dBm ზღვრით,
+ *    მხოლოდ 127 / > 20 / < -105-ის დაბლოკვით).
  */
 @CapacitorPlugin(
     name = "TpmsBle",
@@ -63,32 +61,15 @@ import java.util.regex.Pattern;
 )
 public class TpmsBlePlugin extends Plugin {
 
-    private static final int PAIRING_RSSI_MIN = -45;
-    private static final int PAIRING_RSSI_MAX = -40;
-    private static final int DEFAULT_PAIRING_RSSI = -42;
     private static final int DEFAULT_MONITORING_RSSI = -95;
-    /** Android BLE-ში 127 (0x7F) ნიშნავს "RSSI unavailable"; -15 dBm-ზე მაღალი სიგნალები არავალიდურია */
-    private static final int MAX_VALID_RSSI = -15;
+    /** Android BLE-ში 127 (0x7F) ნიშნავს "RSSI unavailable"; 0..+20 dBm ახლო სიგნალები დაშვებულია */
     private static final int RSSI_UNAVAILABLE = 127;
+    private static final int MAX_VALID_RSSI = 20;
+    private static final int MIN_VALID_RSSI = -105;
     private static final String PREFS_NAME = "tpms_scanner_persistent_prefs";
-
-    private static final Set<String> TPMS_SERVICE_UUIDS = new HashSet<>(
-        Arrays.asList("FBB0", "180F", "181A")
-    );
-
-    /** მობილურების, საათებისა და ყურსასმენების მწარმოებლის ID-ები (Apple, Microsoft, Samsung, Google) */
-    private static final Set<Integer> CONSUMER_ELECTRONICS_COMPANY_IDS = new HashSet<>(
-        Arrays.asList(0x004C, 0x0006, 0x0075, 0x00E0)
-    );
-
-    private static final Pattern TPMS_NAME_PATTERN = Pattern.compile(
-        "(?i)(tpms|tire|sensor|ble-tpms)|(?i)(?:^|[^a-z0-9])(br|tj)(?:[0-9_\\-]|$)"
-    );
 
     private final Object pairingLock = new Object();
     private volatile boolean isPairingActive = false;
-    private volatile int pairingRssiThreshold = DEFAULT_PAIRING_RSSI;
-    private final Set<String> excludedPairingMacs = new HashSet<>();
 
     private volatile boolean isMonitoringActive = false;
     private volatile int monitoringRssiThreshold = DEFAULT_MONITORING_RSSI;
@@ -116,77 +97,20 @@ public class TpmsBlePlugin extends Plugin {
     }
 
     /**
-     * მკაცრი RSSI შემოწმება: ბლოკავს 127-ს, 0-ს, დადებით რიცხვებს და ზღვარზე სუსტ სიგნალებს.
+     * ბლოკავს მხოლოდ Android-ის შეცდომის კოდს 127 და არარეალურ საზღვრებს (> 20 ან < -105).
+     * 0 dBm, +4 dBm, +8 dBm და სხვა ახლო სიგნალები სრულად დაშვებულია.
      */
-    private boolean isValidRssiInRange(int rssi, int minThreshold) {
-        if (rssi == RSSI_UNAVAILABLE || rssi > MAX_VALID_RSSI) {
-            return false;
-        }
-        return rssi >= minThreshold;
+    private boolean isValidBleRssi(int rssi) {
+        return rssi != RSSI_UNAVAILABLE && rssi <= MAX_VALID_RSSI && rssi >= MIN_VALID_RSSI;
     }
 
     private String normalizeUuid16(ParcelUuid parcelUuid) {
         if (parcelUuid == null || parcelUuid.getUuid() == null) return "";
         String full = parcelUuid.getUuid().toString().toUpperCase(Locale.US);
-        // სტანდარტული 16-ბიტიანი Bluetooth Base UUID: 0000XXXX-0000-1000-8000-00805F9B34FB
         if (full.length() >= 8 && full.startsWith("0000")) {
             return full.substring(4, 8);
         }
         return full;
-    }
-
-    private boolean hasTpmsServiceUuid(ScanRecord record) {
-        if (record == null) return false;
-        List<ParcelUuid> uuids = record.getServiceUuids();
-        if (uuids == null || uuids.isEmpty()) return false;
-        for (ParcelUuid pu : uuids) {
-            String shortUuid = normalizeUuid16(pu);
-            if (TPMS_SERVICE_UUIDS.contains(shortUuid)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private boolean hasTpmsDeviceName(ScanResult result) {
-        ScanRecord record = result.getScanRecord();
-        String recordName = record != null ? record.getDeviceName() : null;
-        if (recordName != null && TPMS_NAME_PATTERN.matcher(recordName).find()) {
-            return true;
-        }
-        @SuppressLint("MissingPermission")
-        String deviceName = result.getDevice() != null ? result.getDevice().getName() : null;
-        return deviceName != null && TPMS_NAME_PATTERN.matcher(deviceName).find();
-    }
-
-    private boolean hasTpmsManufacturerData(ScanRecord record) {
-        if (record == null) return false;
-        SparseArray<byte[]> data = record.getManufacturerSpecificData();
-        if (data == null || data.size() == 0) return false;
-
-        boolean hasValidNonConsumerData = false;
-        for (int i = 0; i < data.size(); i++) {
-            int companyId = data.keyAt(i);
-            byte[] bytes = data.valueAt(i);
-            if (bytes != null && bytes.length > 0) {
-                if (!CONSUMER_ELECTRONICS_COMPANY_IDS.contains(companyId)) {
-                    hasValidNonConsumerData = true;
-                }
-            }
-        }
-        return hasValidNonConsumerData;
-    }
-
-    /**
-     * TPMS მოწყობილობის ფილტრი დაწყვილებისთვის:
-     * ატარებს მხოლოდ იმ BLE პაკეტებს, რომლებსაც აქვთ Manufacturer Specific Data (არასამომხმარებლო ტექნიკის),
-     * ან Service UUID 0xFBB0 / 0x180F / 0x181A, ან სახელი შეიცავს TPMS / Tire / Sensor / BLE-TPMS / BR / TJ.
-     */
-    private boolean isTpmsCandidate(ScanResult result) {
-        ScanRecord record = result.getScanRecord();
-        return hasTpmsManufacturerData(record)
-            || hasTpmsServiceUuid(record)
-            || hasTpmsDeviceName(result);
     }
 
     private final ScanCallback pairingCallback = new ScanCallback() {
@@ -196,26 +120,14 @@ public class TpmsBlePlugin extends Plugin {
             if (!isPairingActive || result == null) return;
 
             int rssi = result.getRssi();
-            // 1) მკაცრი RSSI ვალიდაცია: rssi <= -15 && rssi >= pairingRssiThreshold (-45..-40 dBm)
-            if (!isValidRssiInRange(rssi, pairingRssiThreshold)) return;
+            // ვბლოკავთ მხოლოდ 127-ს და არარეალურ დიაპაზონს (> 20 ან < -105)
+            if (!isValidBleRssi(rssi)) return;
 
             BluetoothDevice device = result.getDevice();
             if (device == null || device.getAddress() == null) return;
             String mac = device.getAddress().toUpperCase(Locale.US);
 
-            synchronized (excludedPairingMacs) {
-                if (excludedPairingMacs.contains(mac)) return;
-            }
-
-            // 2) TPMS მოწყობილობის ფილტრი (უცხო ტელეფონები/საათები/ცარიელი რეკლამები იბლოკება)
-            if (!isTpmsCandidate(result)) return;
-
-            // 3) სინქრონიზებული გაჩერება — ერთზე მეტი სიგნალი ერთდროულად ვერ გაძვრება
-            synchronized (pairingLock) {
-                if (!isPairingActive) return;
-                stopPairingInternal();
-            }
-
+            // არ ვითხოვთ deviceName-ს ან connectable რეჟიმს — ყველა BLE პაკეტი იგზავნება Live სიაში
             JSObject payload = buildSensorPayload(result, mac, rssi);
             notifyListeners("pairingFound", payload);
         }
@@ -239,8 +151,7 @@ public class TpmsBlePlugin extends Plugin {
             if (!isMonitoringActive || result == null) return;
 
             int rssi = result.getRssi();
-            // მონიტორინგშიც იბლოკება 127 dBm, 0 და დადებითი მნიშვნელობები
-            if (!isValidRssiInRange(rssi, monitoringRssiThreshold)) return;
+            if (!isValidBleRssi(rssi) || rssi < monitoringRssiThreshold) return;
 
             BluetoothDevice device = result.getDevice();
             if (device == null || device.getAddress() == null) return;
@@ -288,29 +199,16 @@ public class TpmsBlePlugin extends Plugin {
             return;
         }
 
-        int threshold = call.getInt("rssiThreshold", DEFAULT_PAIRING_RSSI);
-        pairingRssiThreshold = Math.max(PAIRING_RSSI_MIN, Math.min(PAIRING_RSSI_MAX, threshold));
-
-        synchronized (excludedPairingMacs) {
-            excludedPairingMacs.clear();
-            JSArray arr = call.getArray("excludedMacs");
-            if (arr != null) {
-                for (int i = 0; i < arr.length(); i++) {
-                    String mac = arr.optString(i, "");
-                    if (!mac.isEmpty()) {
-                        excludedPairingMacs.add(mac.toUpperCase(Locale.US));
-                    }
-                }
-            }
-        }
-
         synchronized (pairingLock) {
             stopPairingInternal();
             stopMonitoringInternal();
 
-            ScanSettings settings = new ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-                .build();
+            ScanSettings.Builder builder = new ScanSettings.Builder()
+                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                builder.setLegacy(false);
+            }
+            ScanSettings settings = builder.build();
 
             try {
                 isPairingActive = true;
@@ -346,7 +244,7 @@ public class TpmsBlePlugin extends Plugin {
         }
 
         int requestedMinRssi = call.getInt("minRssi", DEFAULT_MONITORING_RSSI);
-        monitoringRssiThreshold = Math.max(-100, Math.min(-70, requestedMinRssi));
+        monitoringRssiThreshold = Math.max(MIN_VALID_RSSI, Math.min(-60, requestedMinRssi));
 
         synchronized (knownMonitoringMacs) {
             knownMonitoringMacs.clear();
@@ -368,9 +266,12 @@ public class TpmsBlePlugin extends Plugin {
 
         stopMonitoringInternal();
 
-        ScanSettings settings = new ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_BALANCED)
-            .build();
+        ScanSettings.Builder builder = new ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_BALANCED);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            builder.setLegacy(false);
+        }
+        ScanSettings settings = builder.build();
 
         try {
             isMonitoringActive = true;
@@ -472,9 +373,11 @@ public class TpmsBlePlugin extends Plugin {
     @SuppressLint("MissingPermission")
     private JSObject buildSensorPayload(ScanResult result, String mac, int rssi) {
         ScanRecord record = result.getScanRecord();
-        String name = record != null && record.getDeviceName() != null
-            ? record.getDeviceName()
-            : (result.getDevice().getName() != null ? result.getDevice().getName() : "");
+        String recordName = record != null ? record.getDeviceName() : null;
+        String deviceName = result.getDevice().getName();
+        String name = (recordName != null && !recordName.trim().isEmpty())
+            ? recordName.trim()
+            : (deviceName != null && !deviceName.trim().isEmpty() ? deviceName.trim() : "");
         String rawHex = extractManufacturerHex(record != null ? record.getManufacturerSpecificData() : null);
 
         JSArray serviceUuids = new JSArray();

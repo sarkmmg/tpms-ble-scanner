@@ -16,7 +16,11 @@ import {
 } from '../types/tpms';
 import { formatPressure } from '../lib/tpmsProtocol';
 import { evaluateTireHealth } from '../lib/tpmsStorage';
-import { isValidBleRssi, triggerHapticFeedback } from '../services/bleScanner';
+import {
+  formatBleRssi,
+  isValidBleRssi,
+  triggerHapticFeedback,
+} from '../services/bleScanner';
 
 const LONG_PRESS_MS = 600;
 const MOVE_CANCEL_PX = 14;
@@ -154,7 +158,7 @@ function CompactTireCard({
         ? { text: `${data.batteryPct}%`, color: 'text-[#F85149]' }
         : isValidBleRssi(data.rssi)
           ? {
-              text: `${data.rssi} dBm`,
+              text: formatBleRssi(data.rssi),
               color:
                 health.signalState === 'alert'
                   ? 'text-[#F85149]'

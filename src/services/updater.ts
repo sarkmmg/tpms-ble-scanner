@@ -376,6 +376,14 @@ export async function checkForOtaUpdate(options?: {
       asset.name.toLowerCase().endsWith('.apk')
     ) ?? null;
 
+  const isHttpsUrl = (url: string | undefined | null): string | null => {
+    const trimmed = url?.trim();
+    return trimmed && trimmed.startsWith('https://') ? trimmed : null;
+  };
+
+  const distZipUrl = isHttpsUrl(distZipAsset?.browser_download_url);
+  const apkUrl = isHttpsUrl(apkAsset?.browser_download_url);
+
   const parsedCurrent = parseSemver(currentVersion);
   const parsedLatest = parseSemver(latestVersion);
   const isMajorUpgrade =
@@ -385,8 +393,8 @@ export async function checkForOtaUpdate(options?: {
   const bodyRequestsNative = /\[native-apk\]/i.test(release.body ?? '');
   const requiresNativeApk =
     isNewer &&
-    Boolean(apkAsset) &&
-    (!distZipAsset || isMajorUpgrade || bodyRequestsNative);
+    Boolean(apkUrl) &&
+    (!distZipUrl || isMajorUpgrade || bodyRequestsNative);
 
   const changelog = parseReleaseChangelog(release.body);
   const changelogItems = parseChangelogItems(release.body);
@@ -396,7 +404,7 @@ export async function checkForOtaUpdate(options?: {
     message = 'თქვენ გაქვთ უახლესი ვერსია';
   } else if (requiresNativeApk) {
     message = `ხელმისაწვდომია ახალი APK განახლება: v${currentVersion} → v${latestVersion}`;
-  } else if (distZipAsset) {
+  } else if (distZipUrl) {
     message = `ხელმისაწვდომია ახალი OTA განახლება: v${currentVersion} → v${latestVersion}`;
   } else {
     message = `ნაპოვნია ახალი ვერსია (v${latestVersion}), მაგრამ რელიზში dist.zip ან APK ფაილი არ არის.`;
@@ -406,11 +414,11 @@ export async function checkForOtaUpdate(options?: {
     hasUpdate: isNewer,
     currentVersion,
     latestVersion,
-    distZipUrl: distZipAsset?.browser_download_url ?? null,
-    distZipSize: distZipAsset?.size ?? null,
-    apkUrl: apkAsset?.browser_download_url ?? null,
-    apkSize: apkAsset?.size ?? null,
-    apkFileName: apkAsset?.name ?? null,
+    distZipUrl,
+    distZipSize: distZipUrl ? (distZipAsset?.size ?? null) : null,
+    apkUrl,
+    apkSize: apkUrl ? (apkAsset?.size ?? null) : null,
+    apkFileName: apkUrl ? (apkAsset?.name ?? null) : null,
     requiresNativeApk,
     changelog: changelog || DEFAULT_GEORGIAN_CHANGELOG,
     changelogItems,
@@ -434,18 +442,29 @@ export async function downloadAndApplyOtaUpdate(
   update: Pick<OtaUpdateCheckResult, 'distZipUrl' | 'latestVersion'>,
   onProgress?: (progress: OtaApplyProgress) => void
 ): Promise<OtaApplyResult> {
-  if (!update.distZipUrl) {
-    throw new Error('რელიზში dist.zip ჩამოსატვირთი ბმული ვერ მოიძებნა.');
+  const cleanUrl = update.distZipUrl?.trim();
+  if (!cleanUrl || !cleanUrl.startsWith('https://')) {
+    throw new Error(
+      'OTA პაკეტის ბმული არავალიდურია — სცადეთ APK ფაილის ჩამოტვირთვა'
+    );
   }
 
   if (!Capacitor.isNativePlatform()) {
     throw new Error(
-      'OTA ბანდლის ჩამოტვირთვა და გაშვება მუშაობს მხოლოდ Android/iOS Capacitor აპლიკაციაში.'
+      'OTA ბანდლის ჩამოტვირთვა მუშაობს მხოლოდ Android აპლიკაციაში — შეგიძლიათ ჩამოტვირთოთ APK ფაილი'
     );
   }
 
+  // სუფთა semver ვერსია "v"-ს გარეშე (მაგ. "1.0.8")
   const version = normalizeVersion(update.latestVersion);
+  if (!parseSemver(version)) {
+    throw new Error(
+      'განახლების ვერსიის ფორმატი არასწორია — სცადეთ APK ფაილის ჩამოტვირთვა'
+    );
+  }
+
   let downloadListener: PluginListenerHandle | null = null;
+  let stage: 'download' | 'set' = 'download';
 
   try {
     onProgress?.({
@@ -468,9 +487,10 @@ export async function downloadAndApplyOtaUpdate(
       }
     );
 
-    // ნაბიჯი 1: ვებ/UI ბანდლის ჩამოტვირთვა
+    // ნაბიჯი 1: ვებ/UI ბანდლის ჩამოტვირთვა (https:// browser_download_url + სუფთა semver)
+    stage = 'download';
     const bundle = await CapacitorUpdater.download({
-      url: update.distZipUrl,
+      url: cleanUrl,
       version,
     });
 
@@ -481,6 +501,7 @@ export async function downloadAndApplyOtaUpdate(
     });
 
     // ნაბიჯი 2: ჩამოტვირთული ბანდლის გაშვება
+    stage = 'set';
     await CapacitorUpdater.set(bundle);
 
     // კრიტიკული წესი: ვერსიის შენახვა ხდება მხოლოდ CapacitorUpdater.set()-ის წარმატების შემდეგ
@@ -498,13 +519,16 @@ export async function downloadAndApplyOtaUpdate(
       bundle,
       message: `ვერსია ${version} წარმატებით დაყენდა.`,
     };
-  } catch (err) {
-    // შეცდომისას localStorage-ში ვერსიას არ ვცვლით, რომ განახლება არ გაიჭედოს
-    const detail =
-      err instanceof Error && err.message
-        ? err.message
-        : 'უცნობი შეცდომა OTA განახლებისას';
-    throw new Error(`OTA განახლება ვერ დასრულდა: ${detail}`);
+  } catch {
+    // შეცდომისას localStorage-ში ვერსიას არ ვცვლით და ვაჩვენებთ სუფთა ქართულ მინიშნებას
+    if (stage === 'set') {
+      throw new Error(
+        'OTA განახლების გააქტიურება ვერ მოხერხდა — სცადეთ APK ფაილის ჩამოტვირთვა'
+      );
+    }
+    throw new Error(
+      'OTA პაკეტის ჩამოტვირთვა ვერ მოხერხდა — სცადეთ APK ფაილის ჩამოტვირთვა'
+    );
   } finally {
     if (downloadListener) {
       try {
