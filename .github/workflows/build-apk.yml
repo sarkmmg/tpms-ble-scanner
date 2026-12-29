@@ -26,7 +26,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '24'
-          cache: 'npm'
 
       - name: Set up JDK 21 (Capacitor 9 / Android Gradle)
         uses: actions/setup-java@v4
@@ -62,8 +61,8 @@ jobs:
           echo "ვერსია: v${VERSION_NAME} (versionCode=${VERSION_CODE})"
 
       # 1) დამოკიდებულებები + სავალდებულო შემოწმებები + ვებ-ბილდი + Capacitor Android სინქრონიზაცია
-      - name: Install dependencies (npm ci)
-        run: npm ci
+      - name: Install dependencies (npm install)
+        run: npm install
 
       - name: Run unit tests (npm test)
         run: npm test
