@@ -3,8 +3,9 @@
  * - Long Press (~600ms + ვიბრაცია): იწყებს ახლო-მანძილის დაწყვილების სკანირებას.
  * - ერთხელ შეხება (Tap) ან S Pen Hover (pointerenter): სკანირების გარეშე ხსნის
  *   შენახული სენსორის ინფორმაციას.
- * - ფერადი სტატუსები: წითელი (#F85149) ხარვეზზე/დაბალ წნევაზე/დამჯდარ ბატარეაზე,
- *   მწვანე (#3FB950) ნორმაზე, ნეიტრალური თეთრი/ნაცრისფერი დამხმარე ტექსტზე.
+ * - ბარათზე ყოველთვის ჩანს რეალური წნევა (მაგ. 32.5 PSI) ან „—“ (არასდროს „127 ...“).
+ * - ფერადი სტატუსები: წითელი (#F85149) ხარვეზზე/დაბალ წნევაზე/ბატარეაზე,
+ *   მწვანე (#3FB950) მხოლოდ რეალური ნორმალური წნევისას, ნეიტრალური უცნობ მონაცემზე.
  */
 
 import { useEffect, useRef } from 'react';
@@ -15,7 +16,7 @@ import {
 } from '../types/tpms';
 import { formatPressure } from '../lib/tpmsProtocol';
 import { evaluateTireHealth } from '../lib/tpmsStorage';
-import { triggerHapticFeedback } from '../services/bleScanner';
+import { isValidBleRssi, triggerHapticFeedback } from '../services/bleScanner';
 
 const LONG_PRESS_MS = 600;
 const MOVE_CANCEL_PX = 14;
@@ -112,17 +113,18 @@ function CompactTireCard({
 
   const health = data ? evaluateTireHealth(data, settings) : null;
   const hasAlert = health?.overall === 'alert';
+  const isHealthyOk = health?.overall === 'ok';
 
   let cardStyle = 'border-[#30363D] bg-[#161B22]';
   if (isPairing) {
     cardStyle = 'border-[#3FB950] bg-[#12261E]';
-  } else if (isJustPaired) {
+  } else if (isJustPaired && isHealthyOk) {
     cardStyle = 'border-[#3FB950] bg-[#132A1F]';
   } else if (hasAlert) {
     cardStyle = isSelected
       ? 'border-[#F85149] bg-[#241316] ring-1 ring-[#F85149]/50'
       : 'border-[#F85149] bg-[#1D1215]';
-  } else if (data) {
+  } else if (isHealthyOk) {
     cardStyle = isSelected
       ? 'border-[#3FB950] bg-[#13221B] ring-1 ring-[#3FB950]/40'
       : 'border-[#238636] bg-[#161B22]';
@@ -131,35 +133,36 @@ function CompactTireCard({
   }
 
   const macTail = data ? data.macAddress.slice(-8) : null;
+
+  // ბარათზე ყოველთვის ჩანს მხოლოდ რეალური წნევა ან "—" (არასდროს 127 ან RSSI)
   const primaryMetric =
     data?.pressurePsi != null
       ? formatPressure(data.pressurePsi, settings.pressureUnit)
-      : data
-        ? `${data.rssi} dBm`
-        : '—';
+      : '—';
 
-  const primaryColorClass = !health
-    ? 'text-[#E6EDF3]'
-    : health.pressureState === 'alert' ||
-        (data?.pressurePsi == null && health.signalState === 'alert')
+  const primaryColorClass =
+    health?.pressureState === 'alert'
       ? 'text-[#F85149]'
-      : health.pressureState === 'ok' ||
-          (data?.pressurePsi == null && health.signalState === 'ok')
+      : health?.pressureState === 'ok'
         ? 'text-[#3FB950]'
-        : 'text-[#E6EDF3]';
+        : 'text-[#8B949E]';
 
-  // ზედა მარჯვენა მაჩვენებელი: დამჯდარი ბატარეა (წითელი) ან RSSI (მწვანე / წითელი)
+  // ზედა მარჯვენა მაჩვენებელი: დამჯდარი ბატარეა (წითელი) ან მხოლოდ ვალიდური RSSI (არასდროს 127 dBm)
   const topRightMetric =
     !isPairing && data && health
       ? health.isLowBattery && data.batteryPct != null
         ? { text: `${data.batteryPct}%`, color: 'text-[#F85149]' }
-        : {
-            text: `${data.rssi} dBm`,
-            color:
-              health.signalState === 'alert'
-                ? 'text-[#F85149]'
-                : 'text-[#3FB950]',
-          }
+        : isValidBleRssi(data.rssi)
+          ? {
+              text: `${data.rssi} dBm`,
+              color:
+                health.signalState === 'alert'
+                  ? 'text-[#F85149]'
+                  : health.overall === 'ok'
+                    ? 'text-[#3FB950]'
+                    : 'text-[#8B949E]',
+            }
+          : { text: '—', color: 'text-[#8B949E]' }
       : null;
 
   return (
@@ -189,7 +192,7 @@ function CompactTireCard({
         )}
       </div>
 
-      {/* შუა და ქვედა ნაწილი: პულსირებადი ძიება ან ფერადი წნევა / ნეიტრალური MAC */}
+      {/* შუა და ქვედა ნაწილი: პულსირებადი ძიება ან რეალური წნევა / ნეიტრალური MAC */}
       {isPairing ? (
         <div className="my-auto flex flex-col gap-0.5 min-w-0">
           <span className="animate-pulse text-xs font-semibold text-[#3FB950] truncate">
@@ -320,7 +323,7 @@ export function MobileVehicleView({
               </circle>
             )}
 
-            {/* 4 ბორბალი: მწვანე ნორმაზე, წითელი ხარვეზზე/დაბალ წნევაზე/ბატარეაზე */}
+            {/* 4 ბორბალი: მწვანე მხოლოდ ნორმალურ წნევაზე, წითელი ხარვეზზე, ნეიტრალური უცნობზე */}
             {(['FL', 'FR', 'RL', 'RR'] as TirePosition[]).map((pos) => {
               const { cx, cy } = wheelCenters[pos];
               const tireData = tires[pos];
@@ -330,21 +333,22 @@ export function MobileVehicleView({
               const isPair = pairingTire === pos;
               const isSel = selectedTire === pos;
               const isAlert = health?.overall === 'alert';
+              const isOk = health?.overall === 'ok';
 
               const stroke = isPair
                 ? '#3FB950'
                 : isAlert
                   ? '#F85149'
-                  : tireData
+                  : isOk
                     ? '#3FB950'
-                    : isSel
+                    : tireData || isSel
                       ? '#8B949E'
                       : '#30363D';
               const fill = isPair
                 ? '#12261E'
                 : isAlert
                   ? '#2B1416'
-                  : tireData
+                  : isOk
                     ? '#112218'
                     : '#0D1117';
 

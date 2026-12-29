@@ -19,6 +19,7 @@ import { formatPressure, formatTimestamp } from './lib/tpmsProtocol';
 import { evaluateTireHealth, tpmsStorage } from './lib/tpmsStorage';
 import { downloadAndroidProjectZip } from './lib/androidProjectFiles';
 import {
+  isValidBleRssi,
   startCloseRangePairingScan,
   startKnownSensorsMonitoring,
   type BleScanSession,
@@ -231,7 +232,9 @@ export default function App() {
 
   const handleClearAll = async () => {
     await stopPairing();
-    tpmsStorage.clearAll();
+    await monitoringSessionRef.current?.stop();
+    monitoringSessionRef.current = null;
+    await tpmsStorage.clearAll();
     setTires({});
     setJustPairedTire(null);
     setNotice('ყველა სენსორი გასუფთავდა');
@@ -365,7 +368,7 @@ export default function App() {
           className={`w-full rounded-2xl border bg-[#161B22] p-3.5 transition-colors ${
             selectedHealth?.overall === 'alert'
               ? 'border-[#F85149]/70'
-              : selectedData
+              : selectedHealth?.overall === 'ok'
                 ? 'border-[#238636]/70'
                 : 'border-[#30363D]'
           }`}
@@ -383,15 +386,19 @@ export default function App() {
             <div className="flex items-center gap-2.5 shrink-0">
               {selectedHealth && !isSelectedPairing && (
                 <span
-                  className={`text-[11px] font-semibold truncate max-w-[130px] ${
+                  className={`text-[11px] font-semibold truncate max-w-[140px] ${
                     selectedHealth.overall === 'alert'
                       ? 'text-[#F85149]'
-                      : 'text-[#3FB950]'
+                      : selectedHealth.overall === 'ok'
+                        ? 'text-[#3FB950]'
+                        : 'text-[#8B949E]'
                   }`}
                 >
                   {selectedHealth.overall === 'alert'
                     ? selectedHealth.alertReasons[0]
-                    : 'ნორმაშია'}
+                    : selectedHealth.overall === 'ok'
+                      ? 'ნორმაშია'
+                      : 'მონაცემი არ არის'}
                 </span>
               )}
 
@@ -455,9 +462,11 @@ export default function App() {
                       selectedHealth.signalState
                     )}`}
                   >
-                    {selectedHealth.isSignalLost
-                      ? `ხარვეზი (${selectedData.rssi} dBm)`
-                      : `${selectedData.rssi} dBm`}
+                    {!isValidBleRssi(selectedData.rssi)
+                      ? '—'
+                      : selectedHealth.isSignalLost
+                        ? `ხარვეზი (${selectedData.rssi} dBm)`
+                        : `${selectedData.rssi} dBm`}
                   </span>
                 </div>
 

@@ -31,7 +31,7 @@ export interface TpmsSettings {
 export type MetricHealthState = 'ok' | 'alert' | 'neutral';
 
 export interface TireHealthStatus {
-  overall: 'ok' | 'alert';
+  overall: 'ok' | 'alert' | 'no-data';
   isLowPressure: boolean;
   isLowBattery: boolean;
   isSignalLost: boolean;

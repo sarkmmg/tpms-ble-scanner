@@ -17,6 +17,7 @@ import {
   MONITORING_RSSI_THRESHOLD,
   PAIRING_RSSI_MAX,
   PAIRING_RSSI_MIN,
+  isValidBleRssi,
   loadNativePreference,
   removeNativePreference,
   saveNativePreference,
@@ -49,23 +50,37 @@ function parseTiresJson(raw: string | null): StoredTireMap {
     const result: StoredTireMap = {};
     for (const pos of TIRE_POSITIONS) {
       const entry = parsed[pos] as Partial<TireSensorData> | undefined;
-      if (entry && typeof entry.macAddress === 'string') {
-        result[pos] = {
-          macAddress: entry.macAddress,
-          name: typeof entry.name === 'string' ? entry.name : 'TPMS სენსორი',
-          rssi: typeof entry.rssi === 'number' ? entry.rssi : -100,
-          rawHex: typeof entry.rawHex === 'string' ? entry.rawHex : '—',
-          pressurePsi:
-            typeof entry.pressurePsi === 'number' ? entry.pressurePsi : null,
-          temperatureC:
-            typeof entry.temperatureC === 'number' ? entry.temperatureC : null,
-          batteryPct:
-            typeof entry.batteryPct === 'number' ? entry.batteryPct : null,
-          alarmActive: Boolean(entry.alarmActive),
-          lastUpdated:
-            typeof entry.lastUpdated === 'number' ? entry.lastUpdated : 0,
-        };
+      if (!entry || typeof entry.macAddress !== 'string') continue;
+
+      const hasValidPressure =
+        typeof entry.pressurePsi === 'number' && Number.isFinite(entry.pressurePsi);
+      const validRssi = isValidBleRssi(entry.rssi);
+
+      // დასატესტად ჩარჩენილი ცრუ 127 dBm / არავალიდური ჩანაწერები წნევის გარეშე ავტომატურად იწმინდება
+      if (!validRssi && !hasValidPressure) {
+        continue;
       }
+
+      result[pos] = {
+        macAddress: entry.macAddress,
+        name: typeof entry.name === 'string' && entry.name.trim()
+          ? entry.name
+          : 'TPMS სენსორი',
+        rssi: validRssi ? (entry.rssi as number) : -100,
+        rawHex: typeof entry.rawHex === 'string' ? entry.rawHex : '—',
+        pressurePsi: hasValidPressure ? (entry.pressurePsi as number) : null,
+        temperatureC:
+          typeof entry.temperatureC === 'number' && Number.isFinite(entry.temperatureC)
+            ? entry.temperatureC
+            : null,
+        batteryPct:
+          typeof entry.batteryPct === 'number' && Number.isFinite(entry.batteryPct)
+            ? entry.batteryPct
+            : null,
+        alarmActive: Boolean(entry.alarmActive),
+        lastUpdated:
+          typeof entry.lastUpdated === 'number' ? entry.lastUpdated : 0,
+      };
     }
     return result;
   } catch {
@@ -124,19 +139,25 @@ function parseSettingsJson(raw: string | null): TpmsSettings {
 /**
  * აფასებს საბურავის სენსორის სტატუსს წითელი/მწვანე/ნეიტრალური ფერებისთვის:
  * - წითელი (#F85149): დაბალი წნევა, დამჯდარი ელემენტი (<20%), ან ხარვეზი / დაკარგული სიგნალი.
- * - მწვანე (#3FB950): წნევა ნორმაშია, ელემენტი კარგადაა და კავშირი გამართულია.
+ * - მწვანე (#3FB950): მხოლოდ მაშინ, როცა რეალურად მოდის წნევის მნიშვნელობა და ის ნორმაშია,
+ *   ელემენტი კარგადაა და კავშირი გამართულია.
+ * - ნეიტრალური (no-data): თუ წნევა უცნობია ("—") და ხარვეზი არ არის -> „მონაცემი არ არის“.
  */
 export function evaluateTireHealth(
   data: TireSensorData,
   settings: TpmsSettings
 ): TireHealthStatus {
+  const hasRealPressure =
+    data.pressurePsi != null && Number.isFinite(data.pressurePsi);
+  const hasValidRssi = isValidBleRssi(data.rssi);
+
   const isLowPressure =
-    data.pressurePsi != null && data.pressurePsi < settings.minPressurePsi;
+    hasRealPressure && (data.pressurePsi as number) < settings.minPressurePsi;
   const isLowBattery =
     data.batteryPct != null && data.batteryPct < LOW_BATTERY_THRESHOLD_PCT;
   const isSignalLost =
     Boolean(data.alarmActive) ||
-    data.rssi <= -100 ||
+    !hasValidRssi ||
     data.rssi < settings.monitoringRssi;
 
   const alertReasons: string[] = [];
@@ -148,16 +169,26 @@ export function evaluateTireHealth(
     );
   }
 
+  const overall: TireHealthStatus['overall'] =
+    alertReasons.length > 0 ? 'alert' : hasRealPressure ? 'ok' : 'no-data';
+
   return {
-    overall: alertReasons.length > 0 ? 'alert' : 'ok',
+    overall,
     isLowPressure,
     isLowBattery,
     isSignalLost,
-    pressureState:
-      data.pressurePsi == null ? 'neutral' : isLowPressure ? 'alert' : 'ok',
+    pressureState: !hasRealPressure
+      ? 'neutral'
+      : isLowPressure
+        ? 'alert'
+        : 'ok',
     batteryState:
       data.batteryPct == null ? 'neutral' : isLowBattery ? 'alert' : 'ok',
-    signalState: isSignalLost ? 'alert' : 'ok',
+    signalState: isSignalLost
+      ? 'alert'
+      : hasRealPressure
+        ? 'ok'
+        : 'neutral',
     alertReasons,
   };
 }
@@ -193,13 +224,13 @@ export const tpmsStorage = {
     this.saveAllTires(current);
   },
 
-  clearAll(): void {
+  async clearAll(): Promise<void> {
     try {
       window.localStorage.removeItem(TIRES_STORAGE_KEY);
     } catch {
       // იგნორირება
     }
-    void removeNativePreference(TIRES_STORAGE_KEY);
+    await removeNativePreference(TIRES_STORAGE_KEY);
   },
 
   loadSettings(): TpmsSettings {

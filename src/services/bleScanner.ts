@@ -1,8 +1,10 @@
 /**
  * რეალური BLE TPMS სკანირების სერვისი Capacitor 9 Android პლაგინით (`TpmsBle`).
- * - არანაირი სიმულაცია ან Web Bluetooth გადამრთველი.
- * - დაწყვილების რეჟიმი: მკაცრი ახლო დიაპაზონი (-45..-40 dBm, საწყისი -42 dBm, ~2-5 სმ).
- * - მონიტორინგის რეჟიმი: შენახული MAC მისამართებისთვის მაქსიმალური დიაპაზონი (-95 dBm).
+ * - მკაცრი RSSI ვალიდაცია: ბლოკავს 127 dBm (RSSI unavailable), 0-ს, დადებით რიცხვებს
+ *   და ზღვარზე სუსტ სიგნალებს (`rssi <= -15 && rssi >= threshold`).
+ * - დაწყვილების რეჟიმი: მკაცრი ახლო დიაპაზონი (-45..-40 dBm, საწყისი -42 dBm, ~2-5 სმ)
+ *   + TPMS მოწყობილობის ფილტრი (Manufacturer Data, Service UUID 0xFBB0/0x180F/0x181A ან TPMS სახელი).
+ * - მონიტორინგის რეჟიმი: შენახული MAC მისამართებისთვის (-95 dBm) 127 dBm-ის დაბლოკვით.
  */
 
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core';
@@ -14,17 +16,91 @@ export const PAIRING_RSSI_MIN = -45;
 export const PAIRING_RSSI_MAX = -40;
 export const DEFAULT_PAIRING_RSSI = -42;
 
+/** Android BLE-ში 127 ნიშნავს "RSSI უცნობია"; -15 dBm-ზე მაღალი სიგნალები არავალიდურია */
+export const MAX_VALID_BLE_RSSI = -15;
+export const BLE_RSSI_UNAVAILABLE = 127;
+
 /** შენახული სენსორების კითხვის მაქსიმალური RSSI დიაპაზონი */
 export const MONITORING_RSSI_MIN = -100;
 export const MONITORING_RSSI_MAX = -70;
 export const MONITORING_RSSI_THRESHOLD = -95;
 
-interface RawBleSensorPayload {
+const TPMS_SERVICE_UUID_SET = new Set(['FBB0', '180F', '181A']);
+const CONSUMER_COMPANY_PREFIXES = ['0x004C:', '0x0006:', '0x0075:', '0x00E0:'];
+const TPMS_NAME_REGEX =
+  /(tpms|tire|sensor|ble-tpms)|(?:^|[^a-z0-9])(br|tj)(?:[0-9_\-]|$)/i;
+
+export interface RawBleSensorPayload {
   macAddress: string;
-  name: string;
-  rssi: number;
-  rawHex: string;
+  name?: string;
+  rssi: number | null | undefined;
+  rawHex?: string;
+  serviceUuids?: string[];
   lastUpdated?: number;
+}
+
+/**
+ * ამოწმებს, არის თუ არა BLE RSSI მნიშვნელობა რეალური (არა null, არა 127, არა 0/დადებითი).
+ */
+export function isValidBleRssi(rssi: number | null | undefined): rssi is number {
+  return (
+    typeof rssi === 'number' &&
+    Number.isFinite(rssi) &&
+    rssi !== BLE_RSSI_UNAVAILABLE &&
+    rssi <= MAX_VALID_BLE_RSSI &&
+    rssi >= -120
+  );
+}
+
+/**
+ * მკაცრი ვალიდაცია დაწყვილების (Pairing) რეჟიმისთვის:
+ * მიიღება მხოლოდ `rssi !== null && rssi <= -15 && rssi >= pairingRssiThreshold` (-45..-40 dBm).
+ */
+export function isValidPairingRssi(
+  rssi: number | null | undefined,
+  pairingRssiThreshold: number
+): boolean {
+  const clampedThreshold = Math.max(
+    PAIRING_RSSI_MIN,
+    Math.min(PAIRING_RSSI_MAX, pairingRssiThreshold)
+  );
+  return isValidBleRssi(rssi) && rssi >= clampedThreshold;
+}
+
+/**
+ * ვალიდაცია მონიტორინგის რეჟიმისთვის (ბლოკავს 127/0/დადებით RSSI-ს).
+ */
+export function isValidMonitoringRssi(
+  rssi: number | null | undefined,
+  minRssi: number
+): boolean {
+  return isValidBleRssi(rssi) && rssi >= minRssi;
+}
+
+/**
+ * TPMS მოწყობილობის ფილტრი TypeScript მხარეს (მეორე დაცვის შრე Java ფილტრთან ერთად):
+ * ატარებს მხოლოდ Manufacturer Specific Data-ს (სამომხმარებლო გაჯეტების გარეშე),
+ * Service UUID 0xFBB0 / 0x180F / 0x181A-ს ან TPMS / Tire / Sensor / BLE-TPMS / BR / TJ სახელებს.
+ */
+export function isTpmsDeviceCandidate(raw: RawBleSensorPayload): boolean {
+  const rawHex = (raw.rawHex ?? '').trim();
+  const hasManufacturerData =
+    rawHex.length > 0 &&
+    rawHex !== '—' &&
+    !CONSUMER_COMPANY_PREFIXES.some((prefix) =>
+      rawHex.toUpperCase().startsWith(prefix.toUpperCase())
+    );
+
+  const hasTpmsServiceUuid = Array.isArray(raw.serviceUuids)
+    ? raw.serviceUuids.some((uuid) =>
+        TPMS_SERVICE_UUID_SET.has(uuid.trim().toUpperCase().replace(/^0X/, ''))
+      )
+    : false;
+
+  const deviceName = (raw.name ?? '').trim();
+  const hasTpmsName = deviceName.length > 0 && TPMS_NAME_REGEX.test(deviceName);
+
+  return hasManufacturerData || hasTpmsServiceUuid || hasTpmsName;
 }
 
 interface TpmsBleNativePlugin {
@@ -119,11 +195,11 @@ export async function openExternalUrl(url: string): Promise<boolean> {
 }
 
 function toTireSensorData(raw: RawBleSensorPayload): TireSensorData {
-  const decoded = parseTpmsHex(raw.rawHex);
+  const decoded = parseTpmsHex(raw.rawHex ?? '');
   return {
     macAddress: raw.macAddress.toUpperCase(),
-    name: raw.name || 'TPMS სენსორი',
-    rssi: raw.rssi,
+    name: raw.name?.trim() || 'TPMS სენსორი',
+    rssi: isValidBleRssi(raw.rssi) ? raw.rssi : -100,
     rawHex: raw.rawHex || '—',
     pressurePsi: decoded.pressurePsi,
     temperatureC: decoded.temperatureC,
@@ -184,7 +260,8 @@ export interface BleScanSession {
 
 /**
  * იწყებს მკაცრ ახლო-მანძილის დაწყვილების სკანირებას (-45..-40 dBm).
- * პირველი ვალიდური სიგნალის დაჭერისთანავე ავტომატურად ჩერდება.
+ * ბლოკავს 127 dBm-ს, 0-ს, დადებით მნიშვნელობებს, სუსტ სიგნალებს და არა-TPMS მოწყობილობებს.
+ * სანამ ვალიდური TPMS პაკეტი არ გამოჩნდება მითითებულ ზღვარში, არაფერს ინახავს და აგრძელებს ძიებას.
  */
 export async function startCloseRangePairingScan(params: {
   rssiThreshold: number;
@@ -229,6 +306,16 @@ export async function startCloseRangePairingScan(params: {
 
   try {
     foundHandle = await TpmsBle.addListener('pairingFound', (raw) => {
+      if (stopped) return;
+
+      // მკაცრი TypeScript ვალიდაცია: 127 / 0 / > -15 / < threshold ან არა-TPMS პაკეტი იბლოკება
+      if (
+        !isValidPairingRssi(raw.rssi, clampedThreshold) ||
+        !isTpmsDeviceCandidate(raw)
+      ) {
+        return;
+      }
+
       const sensor = toTireSensorData(raw);
       void cleanup();
       params.onSensorPaired(sensor);
@@ -258,7 +345,7 @@ export async function startCloseRangePairingScan(params: {
 
 /**
  * იწყებს ფონურ/აქტიურ BLE მონიტორინგს მხოლოდ უკვე შენახული MAC მისამართებისთვის
- * მაქსიმალური დიაპაზონით (-95 dBm), რომ წნევა და ტემპერატურა შორიდანაც განახლდეს.
+ * პარამეტრებში მითითებული დიაპაზონით (-95 dBm), 127 dBm-ისა და არავალიდური RSSI-ს დაბლოკვით.
  */
 export async function startKnownSensorsMonitoring(params: {
   knownMacs: string[];
@@ -269,6 +356,7 @@ export async function startKnownSensorsMonitoring(params: {
     return null;
   }
 
+  const activeMinRssi = params.minRssi ?? MONITORING_RSSI_THRESHOLD;
   let updateHandle: PluginListenerHandle | null = null;
   let stopped = false;
 
@@ -289,12 +377,16 @@ export async function startKnownSensorsMonitoring(params: {
 
   try {
     updateHandle = await TpmsBle.addListener('sensorUpdate', (raw) => {
+      if (stopped) return;
+      if (!isValidMonitoringRssi(raw.rssi, activeMinRssi)) {
+        return;
+      }
       params.onSensorUpdate(toTireSensorData(raw));
     });
 
     await TpmsBle.startMonitoringScan({
       knownMacs: params.knownMacs,
-      minRssi: params.minRssi ?? MONITORING_RSSI_THRESHOLD,
+      minRssi: activeMinRssi,
     });
 
     return { stop };
