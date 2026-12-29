@@ -62,7 +62,7 @@ jobs:
 
       # 1) დამოკიდებულებები + სავალდებულო შემოწმებები + ვებ-ბილდი + Capacitor Android სინქრონიზაცია
       - name: Install dependencies (npm install)
-        run: npm install
+        run: npm install --legacy-peer-deps
 
       - name: Run unit tests (npm test)
         run: npm test
